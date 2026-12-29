@@ -67,6 +67,15 @@ pub struct Upload {
     /// Set once data has been sent, so a retry first checks what arrived.
     #[serde(default)]
     pub started: bool,
+    /// Telegram `file_id` for resuming an in-flight `SaveBigFilePart` upload.
+    #[serde(default)]
+    pub part_file_id: Option<i64>,
+    /// Salt bound to `part_file_id` so an encrypted retry never reuses a nonce with new data.
+    #[serde(default)]
+    pub part_salt: String,
+    /// Number of contiguous confirmed chunks uploaded for the current part.
+    #[serde(default)]
+    pub part_done_chunks: u32,
 }
 
 impl Upload {
@@ -86,7 +95,32 @@ impl Upload {
             replace: false,
             done_parts: 0,
             started: false,
+            part_file_id: None,
+            part_salt: String::new(),
+            part_done_chunks: 0,
         })
+    }
+
+    pub fn begin_part_resume(&mut self, file_id: i64, salt_hex: String) {
+        self.part_file_id = Some(file_id);
+        self.part_salt = salt_hex;
+        self.part_done_chunks = 0;
+    }
+
+    pub fn advance_part_chunk(&mut self, done_chunks: u32) {
+        if done_chunks > self.part_done_chunks {
+            self.part_done_chunks = done_chunks;
+        }
+    }
+
+    pub fn clear_part_resume(&mut self) {
+        self.part_file_id = None;
+        self.part_salt.clear();
+        self.part_done_chunks = 0;
+    }
+
+    pub fn resume_offset_bytes(&self, chunk_size: u64) -> u64 {
+        self.part_done_chunks as u64 * chunk_size
     }
 }
 
@@ -692,6 +726,7 @@ impl Drive {
             read?;
             result?;
             job.done_parts = i + 1;
+            job.clear_part_resume();
             checkpoint(job)?;
         }
         let meta = tokio::fs::metadata(&job.path).await?;
@@ -1063,5 +1098,45 @@ mod tests {
             remote_part_name(false, "movie.mp4", 2, 3),
             "movie.mp4.part003"
         );
+    }
+
+    #[test]
+    fn upload_intra_part_resume_tracks_file_id_salt_and_chunk_offset() {
+        let mut up = Upload {
+            path: PathBuf::from("big.bin"),
+            parent: String::new(),
+            name: "big.bin".into(),
+            id: "id1".into(),
+            blob: "blob1".into(),
+            size: 64 * 1024 * 1024,
+            mtime: 1,
+            replace: false,
+            done_parts: 0,
+            started: true,
+            part_file_id: None,
+            part_salt: String::new(),
+            part_done_chunks: 0,
+        };
+        assert_eq!(up.resume_offset_bytes(CHUNK as u64), 0);
+
+        up.begin_part_resume(4242, "deadbeef".into());
+        assert_eq!(up.part_file_id, Some(4242));
+        assert_eq!(up.part_salt, "deadbeef");
+
+        up.advance_part_chunk(5);
+        up.advance_part_chunk(3); // never moves backwards
+        assert_eq!(up.part_done_chunks, 5);
+        assert_eq!(up.resume_offset_bytes(CHUNK as u64), 5 * CHUNK as u64);
+
+        let json = serde_json::to_string(&up).unwrap();
+        let decoded: Upload = serde_json::from_str(&json).unwrap();
+        assert_eq!(decoded.part_file_id, Some(4242));
+        assert_eq!(decoded.part_salt, "deadbeef");
+        assert_eq!(decoded.part_done_chunks, 5);
+
+        up.clear_part_resume();
+        assert_eq!(up.part_file_id, None);
+        assert!(up.part_salt.is_empty());
+        assert_eq!(up.part_done_chunks, 0);
     }
 }
