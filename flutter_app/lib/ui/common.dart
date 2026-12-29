@@ -1,0 +1,210 @@
+import 'package:material_ui/material_ui.dart';
+
+import '../core/core.dart';
+import '../l10n.dart';
+
+extension Tr on BuildContext {
+  String tr(String key) =>
+      translate(Localizations.localeOf(this).languageCode, key);
+}
+
+String formatBytes(num bytes) {
+  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+  var value = bytes.toDouble();
+  var unit = 0;
+  while (value >= 1024 && unit < units.length - 1) {
+    value /= 1024;
+    unit++;
+  }
+  return '${value.toStringAsFixed(unit == 0 || value >= 100 ? 0 : 1)} ${units[unit]}';
+}
+
+String formatDate(num seconds) {
+  final d = DateTime.fromMillisecondsSinceEpoch(seconds.toInt() * 1000);
+  String two(int n) => n.toString().padLeft(2, '0');
+  return '${d.year}-${two(d.month)}-${two(d.day)} ${two(d.hour)}:${two(d.minute)}';
+}
+
+String formatEta(int seconds) {
+  if (seconds >= 3600) return '${seconds ~/ 3600}h ${(seconds % 3600) ~/ 60}m';
+  if (seconds >= 60) return '${seconds ~/ 60}m ${seconds % 60}s';
+  return '${seconds}s';
+}
+
+String errorText(BuildContext context, Object error) {
+  if (error is CoreException) {
+    final key = 'e_${error.code}';
+    if (strings.containsKey(key)) {
+      final wait = error.retryAfter == null
+          ? ''
+          : ' (${formatEta(error.retryAfter!)})';
+      return '${context.tr(key)}$wait';
+    }
+    return error.message;
+  }
+  return error.toString();
+}
+
+void toast(BuildContext context, String message, {SnackBarAction? action}) {
+  ScaffoldMessenger.of(context)
+    ..hideCurrentSnackBar()
+    ..showSnackBar(SnackBar(content: Text(message), action: action));
+}
+
+/// Run an action and show any failure in plain words.
+Future<bool> guard(BuildContext context, Future<void> Function() action) async {
+  try {
+    await action();
+    return true;
+  } catch (error) {
+    if (context.mounted) toast(context, errorText(context, error));
+    return false;
+  }
+}
+
+Future<bool> confirm(BuildContext context, String title, String body) async {
+  return await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: Text(title),
+          content: Text(body),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: Text(context.tr('cancel')),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: Text(context.tr('ok')),
+            ),
+          ],
+        ),
+      ) ??
+      false;
+}
+
+Future<String?> prompt(
+  BuildContext context,
+  String title, {
+  String initial = '',
+  String? body,
+  bool secret = false,
+}) {
+  return showDialog<String>(
+    context: context,
+    builder: (_) =>
+        _Prompt(title: title, initial: initial, body: body, secret: secret),
+  );
+}
+
+class _Prompt extends StatefulWidget {
+  const _Prompt({
+    required this.title,
+    required this.initial,
+    this.body,
+    required this.secret,
+  });
+
+  final String title;
+  final String initial;
+  final String? body;
+  final bool secret;
+
+  @override
+  State<_Prompt> createState() => _PromptState();
+}
+
+class _PromptState extends State<_Prompt> {
+  late final controller = TextEditingController(text: widget.initial);
+
+  @override
+  void dispose() {
+    controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    title: Text(widget.title),
+    content: Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        if (widget.body != null) ...[
+          Text(widget.body!),
+          const SizedBox(height: 12),
+        ],
+        TextField(
+          controller: controller,
+          autofocus: true,
+          obscureText: widget.secret,
+          onSubmitted: (v) => Navigator.pop(context, v),
+        ),
+      ],
+    ),
+    actions: [
+      TextButton(
+        onPressed: () => Navigator.pop(context),
+        child: Text(context.tr('cancel')),
+      ),
+      FilledButton(
+        onPressed: () => Navigator.pop(context, controller.text),
+        child: Text(context.tr('ok')),
+      ),
+    ],
+  );
+}
+
+IconData iconFor(Map<String, dynamic> item) {
+  if (item['dir'] == true) return Icons.folder_rounded;
+  final ext = (item['name'] as String).split('.').last.toLowerCase();
+  return switch (ext) {
+    'jpg' ||
+    'jpeg' ||
+    'png' ||
+    'gif' ||
+    'webp' ||
+    'heic' ||
+    'bmp' ||
+    'svg' => Icons.image_outlined,
+    'mp4' || 'mkv' || 'mov' || 'avi' || 'webm' || 'm4v' => Icons.movie_outlined,
+    'mp3' ||
+    'm4a' ||
+    'flac' ||
+    'wav' ||
+    'ogg' ||
+    'opus' ||
+    'aac' => Icons.music_note_outlined,
+    'pdf' => Icons.picture_as_pdf_outlined,
+    'zip' || 'rar' || '7z' || 'tar' || 'gz' => Icons.folder_zip_outlined,
+    'doc' ||
+    'docx' ||
+    'odt' ||
+    'txt' ||
+    'md' ||
+    'epub' => Icons.description_outlined,
+    'xls' || 'xlsx' || 'ods' || 'csv' => Icons.table_chart_outlined,
+    _ => Icons.insert_drive_file_outlined,
+  };
+}
+
+/// Centered narrow column used by onboarding and sign-in.
+class Panel extends StatelessWidget {
+  const Panel({super.key, required this.children});
+
+  final List<Widget> children;
+
+  @override
+  Widget build(BuildContext context) => Center(
+    child: SingleChildScrollView(
+      padding: const EdgeInsets.all(24),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 420),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: children,
+        ),
+      ),
+    ),
+  );
+}

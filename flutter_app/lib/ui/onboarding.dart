@@ -1,0 +1,299 @@
+import 'dart:async';
+
+import 'package:material_ui/material_ui.dart';
+import 'package:qr_flutter/qr_flutter.dart';
+
+import '../core/core.dart';
+import '../state.dart';
+import 'common.dart';
+
+enum _Step { welcome, choose, phone, code, password, qr }
+
+class SignIn extends StatefulWidget {
+  const SignIn({super.key, required this.state, this.adding = false});
+
+  final AppState state;
+
+  /// True when adding another account from settings.
+  final bool adding;
+
+  @override
+  State<SignIn> createState() => _SignInState();
+}
+
+class _SignInState extends State<SignIn> {
+  late _Step step = widget.adding ? _Step.choose : _Step.welcome;
+  final input = TextEditingController();
+  String? account;
+  String? hint;
+  String? qr;
+  String? error;
+  bool busy = false;
+  Timer? timer;
+
+  @override
+  void dispose() {
+    timer?.cancel();
+    input.dispose();
+    super.dispose();
+  }
+
+  Future<String> _account() async => account ??=
+      (await widget.state.core.call('accounts.add') as Map)['id'] as String;
+
+  void _go(_Step next) {
+    setState(() {
+      step = next;
+      input.clear();
+      error = null;
+    });
+  }
+
+  Future<void> _work(Future<void> Function() action) async {
+    setState(() {
+      busy = true;
+      error = null;
+    });
+    try {
+      await action();
+    } catch (e) {
+      if (mounted) {
+        setState(() => error = errorText(context, e));
+        if (e is CoreException && e.code == 'PHONE_CODE_EXPIRED') {
+          step = _Step.phone;
+        }
+      }
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  Future<void> _handle(Map<String, dynamic> result) async {
+    switch (result['step']) {
+      case 'done':
+        timer?.cancel();
+        await widget.state.loadAccounts(account);
+        if (mounted && widget.adding) Navigator.pop(context);
+      case 'code':
+        _go(_Step.code);
+      case 'password':
+        timer?.cancel();
+        hint = result['hint'] as String?;
+        _go(_Step.password);
+      case 'qr':
+        setState(() => qr = result['url'] as String);
+    }
+  }
+
+  Future<void> _login(
+    String cmd, [
+    Map<String, Object?> args = const {},
+  ]) async {
+    final result = await widget.state.core.call(cmd, {
+      'account': await _account(),
+      ...args,
+    });
+    await _handle(result as Map<String, dynamic>);
+  }
+
+  void _startQr() {
+    _go(_Step.qr);
+    qr = null;
+    var polling = false;
+    Future<void> poll() async {
+      if (polling || !mounted) return;
+      polling = true;
+      try {
+        await _login('login.qr');
+      } catch (e) {
+        if (mounted) setState(() => error = errorText(context, e));
+      } finally {
+        polling = false;
+      }
+    }
+
+    poll();
+    timer = Timer.periodic(const Duration(seconds: 4), (_) => poll());
+  }
+
+  Future<void> _demo() => _work(() async {
+    final added =
+        await widget.state.core.call('accounts.add', {'demo': true}) as Map;
+    final id = added['id'] as String;
+    if (!mounted) return;
+    await widget.state.core.call('drives.list', {'account': id}).then((
+      result,
+    ) async {
+      if ((result['drives'] as List).isEmpty) {
+        await widget.state.core.call('drives.create', {
+          'account': id,
+          'name': 'My drive',
+        });
+      }
+    });
+    await widget.state.loadAccounts(id);
+    if (mounted && widget.adding) Navigator.pop(context);
+  });
+
+  void _submit() {
+    final value = input.text.trim();
+    if (value.isEmpty) return;
+    _work(
+      () => switch (step) {
+        _Step.phone => _login('login.phone', {'phone': value}),
+        _Step.code => _login('login.code', {'code': value}),
+        _ => _login('login.password', {'password': input.text}),
+      },
+    );
+  }
+
+  List<Widget> _field(
+    String label, {
+    String? help,
+    bool secret = false,
+    TextInputType? keyboard,
+  }) => [
+    Text(context.tr(label), style: Theme.of(context).textTheme.headlineSmall),
+    if (help != null)
+      Padding(padding: const EdgeInsets.only(top: 8), child: Text(help)),
+    const SizedBox(height: 20),
+    TextField(
+      key: ValueKey(step),
+      controller: input,
+      autofocus: true,
+      obscureText: secret,
+      keyboardType: keyboard,
+      onSubmitted: (_) => _submit(),
+      decoration: InputDecoration(
+        border: const OutlineInputBorder(),
+        labelText: context.tr(label),
+      ),
+    ),
+    const SizedBox(height: 16),
+    FilledButton(
+      onPressed: busy ? null : _submit,
+      child: Text(context.tr('continue')),
+    ),
+  ];
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final content = switch (step) {
+      _Step.welcome => [
+        Icon(
+          Icons.cloud_queue_rounded,
+          size: 72,
+          color: theme.colorScheme.primary,
+        ),
+        Text(
+          context.tr('appName'),
+          textAlign: TextAlign.center,
+          style: theme.textTheme.displaySmall,
+        ),
+        const SizedBox(height: 24),
+        for (final (icon, title) in [
+          (Icons.lock_outline, 'onboard1'),
+          (Icons.copy_all_outlined, 'onboard2'),
+        ])
+          ListTile(
+            leading: Icon(icon),
+            title: Text(context.tr(title)),
+            subtitle: Text(context.tr('${title}b')),
+          ),
+        const SizedBox(height: 16),
+        FilledButton(
+          onPressed: () => _go(_Step.choose),
+          child: Text(context.tr('getStarted')),
+        ),
+      ],
+      _Step.choose => [
+        FilledButton.icon(
+          onPressed: () => _go(_Step.phone),
+          icon: const Icon(Icons.phone_outlined),
+          label: Text(context.tr('signInPhone')),
+        ),
+        const SizedBox(height: 12),
+        OutlinedButton.icon(
+          onPressed: _startQr,
+          icon: const Icon(Icons.qr_code_2),
+          label: Text(context.tr('signInQr')),
+        ),
+        const SizedBox(height: 12),
+        TextButton(
+          onPressed: busy ? null : _demo,
+          child: Text(context.tr('tryDemo')),
+        ),
+      ],
+      _Step.phone => _field('phone', keyboard: TextInputType.phone),
+      _Step.code => _field(
+        'code',
+        help: context.tr('codeHint'),
+        keyboard: TextInputType.number,
+      ),
+      _Step.password => _field('password2fa', help: hint, secret: true),
+      _Step.qr => [
+        Text(context.tr('qrHint'), textAlign: TextAlign.center),
+        const SizedBox(height: 20),
+        Center(
+          child: qr == null
+              ? const CircularProgressIndicator()
+              : Container(
+                  color: Colors.white,
+                  padding: const EdgeInsets.all(12),
+                  child: QrImageView(
+                    data: qr!,
+                    size: 240,
+                    semanticsLabel: 'QR',
+                  ),
+                ),
+        ),
+      ],
+    };
+    return Scaffold(
+      appBar: step == _Step.welcome
+          ? null
+          : AppBar(
+              leading: BackButton(
+                onPressed: () {
+                  timer?.cancel();
+                  if (step == _Step.choose && widget.adding) {
+                    Navigator.pop(context);
+                  } else {
+                    _go(step == _Step.choose ? _Step.welcome : _Step.choose);
+                  }
+                },
+              ),
+            ),
+      body: SafeArea(
+        child: Panel(
+          children: [
+            ...content,
+            if (busy)
+              const Padding(
+                padding: EdgeInsets.only(top: 16),
+                child: LinearProgressIndicator(),
+              ),
+            if (error != null)
+              Padding(
+                padding: const EdgeInsets.only(top: 16),
+                child: Semantics(
+                  liveRegion: true,
+                  child: Text(
+                    error!,
+                    style: TextStyle(color: theme.colorScheme.error),
+                  ),
+                ),
+              ),
+            const SizedBox(height: 32),
+            Text(
+              context.tr('unofficial'),
+              textAlign: TextAlign.center,
+              style: theme.textTheme.bodySmall,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}

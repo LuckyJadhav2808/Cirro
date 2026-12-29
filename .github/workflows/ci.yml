@@ -1,0 +1,176 @@
+name: ci
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  core:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: core -> target
+      - run: cargo fmt --check
+        working-directory: core
+      - run: cargo clippy --all-targets --locked -- -D warnings
+        working-directory: core
+      - run: cargo test --release --locked -- --nocapture
+        working-directory: core
+        env:
+          STOWAGE_FAST_KDF: "1"
+      - name: Kill-and-resume CLI run and recovery test
+        run: |
+          (cd core && cargo build --release --locked)
+          STOWAGE_FAST_KDF=1 python3 scripts/e2e_cli.py core/target/release/stowage 1024
+          pip install cryptography argon2-cffi
+          STOWAGE_FAST_KDF=1 python3 scripts/recover_test.py core/target/release/stowage
+
+  web:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: app_db
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d app_db"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/app_db
+      RATE_LIMIT_SALT: ci-rate-limit-salt
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npx next typegen
+      - run: npm run typecheck
+      - run: npm run lint
+      - run: npm test
+      - name: Build without DATABASE_URL (verify lazy DB init)
+        env:
+          DATABASE_URL: ""
+        run: npm run build
+      - name: Push schema & smoke-test live relay
+        run: |
+          npx drizzle-kit push --force
+          npm run start &
+          SERVER_PID=$!
+          trap "kill $SERVER_PID 2>/dev/null || true" EXIT
+          for i in $(seq 1 30); do
+            if curl -sf http://127.0.0.1:3000/api/health > /dev/null; then break; fi
+            sleep 1
+          done
+          curl -sf http://127.0.0.1:3000/ | grep -q "Cirro"
+          curl -sf http://127.0.0.1:3000/api/health
+
+  flutter:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: core -> target
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+      - run: bash scripts/build-core.sh desktop
+      - run: flutter pub get && flutter analyze --no-fatal-infos && flutter test
+        working-directory: flutter_app
+        env:
+          STOWAGE_CORE_LIB: ${{ github.workspace }}/core/target/release/libstowage_core.so
+
+  desktop:
+    needs: [core, flutter]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: linux
+          - os: windows-latest
+            target: windows
+          - os: macos-latest
+            target: macos
+    runs-on: ${{ matrix.os }}
+    env:
+      TG_API_ID: ${{ secrets.TG_API_ID }}
+      TG_API_HASH: ${{ secrets.TG_API_HASH }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: core -> target
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+      - if: matrix.target == 'linux'
+        run: sudo apt-get update && sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev libsecret-1-dev libmpv-dev
+      - if: matrix.target != 'windows'
+        run: bash scripts/build-core.sh desktop
+      - if: matrix.target == 'windows'
+        shell: pwsh
+        run: ./scripts/build-core.ps1 -Mode desktop
+      - run: flutter build ${{ matrix.target }} --release
+        working-directory: flutter_app
+      - name: Bundle the core
+        shell: bash
+        run: |
+          case "${{ matrix.target }}" in
+            linux)   cp core/target/release/libstowage_core.so flutter_app/build/linux/x64/release/bundle/lib/ ;;
+            windows) cp core/target/release/stowage_core.dll flutter_app/build/windows/x64/runner/Release/ ;;
+            macos)   app=$(ls -d flutter_app/build/macos/Build/Products/Release/*.app)
+                     cp core/target/release/libstowage_core.dylib "$app/Contents/Frameworks/"
+                     codesign --force --deep --sign - "$app" ;;
+          esac
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cirro-${{ matrix.target }}
+          path: |
+            flutter_app/build/linux/x64/release/bundle
+            flutter_app/build/windows/x64/runner/Release
+            flutter_app/build/macos/Build/Products/Release
+
+  android:
+    needs: [core, flutter]
+    runs-on: ubuntu-latest
+    env:
+      TG_API_ID: ${{ secrets.TG_API_ID }}
+      TG_API_HASH: ${{ secrets.TG_API_HASH }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: core -> target
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+      - run: ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME" bash scripts/build-core.sh android
+      - run: flutter build apk --release
+        working-directory: flutter_app
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cirro-android
+          path: flutter_app/build/app/outputs/flutter-apk/app-release.apk

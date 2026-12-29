@@ -1,0 +1,103 @@
+name: release
+on:
+  push:
+    tags:
+      - "v*"
+permissions:
+  contents: write
+
+jobs:
+  desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: linux
+          - os: windows-latest
+            target: windows
+          - os: macos-latest
+            target: macos
+    runs-on: ${{ matrix.os }}
+    env:
+      TG_API_ID: ${{ secrets.TG_API_ID }}
+      TG_API_HASH: ${{ secrets.TG_API_HASH }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: core -> target
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+      - if: matrix.target == 'linux'
+        run: sudo apt-get update && sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev libsecret-1-dev libmpv-dev
+      - if: matrix.target != 'windows'
+        run: bash scripts/build-core.sh desktop
+      - if: matrix.target == 'windows'
+        shell: pwsh
+        run: ./scripts/build-core.ps1 -Mode desktop
+      - run: flutter build ${{ matrix.target }} --release
+        working-directory: flutter_app
+      - name: Bundle & archive
+        shell: bash
+        run: |
+          mkdir -p dist
+          case "${{ matrix.target }}" in
+            linux)
+              cp core/target/release/libstowage_core.so flutter_app/build/linux/x64/release/bundle/lib/
+              tar -czf dist/cirro-${{ github.ref_name }}-linux-x64.tar.gz -C flutter_app/build/linux/x64/release/bundle .
+              ;;
+            windows)
+              cp core/target/release/stowage_core.dll flutter_app/build/windows/x64/runner/Release/
+              7z a dist/cirro-${{ github.ref_name }}-windows-x64.zip ./flutter_app/build/windows/x64/runner/Release/*
+              ;;
+            macos)
+              app=$(ls -d flutter_app/build/macos/Build/Products/Release/*.app)
+              cp core/target/release/libstowage_core.dylib "$app/Contents/Frameworks/"
+              codesign --force --deep --sign - "$app"
+              ditto -c -k --sequesterRsrc --keepParent "$app" dist/cirro-${{ github.ref_name }}-macos.zip
+              ;;
+          esac
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.target }}
+          path: dist/*
+
+  android:
+    runs-on: ubuntu-latest
+    env:
+      TG_API_ID: ${{ secrets.TG_API_ID }}
+      TG_API_HASH: ${{ secrets.TG_API_HASH }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: core -> target
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+      - run: ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME" bash scripts/build-core.sh android
+      - run: flutter build apk --release
+        working-directory: flutter_app
+      - run: mkdir -p dist && cp flutter_app/build/app/outputs/flutter-apk/app-release.apk dist/cirro-${{ github.ref_name }}-android.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-android
+          path: dist/*
+
+  publish:
+    needs: [desktop, android]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          draft: true
+          generate_release_notes: true
+          files: artifacts/*
