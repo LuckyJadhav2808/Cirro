@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:desktop_drop/desktop_drop.dart';
@@ -22,6 +23,102 @@ const views = [
   ('hidden', Icons.visibility_off_outlined),
   ('trash', Icons.delete_outline),
 ];
+
+const _thumbExts = {'jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp'};
+
+bool _isImageItem(Json item) {
+  if (item['dir'] == true) return false;
+  final name = (item['name'] as String? ?? '').toLowerCase();
+  final dot = name.lastIndexOf('.');
+  return dot >= 0 && _thumbExts.contains(name.substring(dot + 1));
+}
+
+/// Bounded in-memory thumbnail cache keyed by `<channel>:<id>`.
+final Map<String, Uint8List> _thumbCache = {};
+final Set<String> _thumbMisses = {};
+
+class _ThumbTile extends StatefulWidget {
+  const _ThumbTile({required this.state, required this.item});
+
+  final AppState state;
+  final Json item;
+
+  @override
+  State<_ThumbTile> createState() => _ThumbTileState();
+}
+
+class _ThumbTileState extends State<_ThumbTile> {
+  Uint8List? bytes;
+
+  String get _cacheKey => '${widget.state.channel}:${widget.item['id']}';
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  @override
+  void didUpdateWidget(covariant _ThumbTile oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.item['id'] != widget.item['id']) {
+      bytes = null;
+      _load();
+    }
+  }
+
+  Future<void> _load() async {
+    final key = _cacheKey;
+    final hit = _thumbCache[key];
+    if (hit != null) {
+      bytes = hit;
+      return;
+    }
+    if (_thumbMisses.contains(key)) return;
+    try {
+      final result = await widget.state.core.call('preview.thumb', {
+        ...widget.state.target,
+        'id': widget.item['id'],
+      }) as Json;
+      final b64 = result['data'] as String?;
+      if (b64 == null || b64.isEmpty) {
+        if (_thumbMisses.length > 200) _thumbMisses.clear();
+        _thumbMisses.add(key);
+        return;
+      }
+      final decoded = base64Decode(b64);
+      if (_thumbCache.length >= 120) {
+        _thumbCache.remove(_thumbCache.keys.first);
+      }
+      _thumbCache[key] = decoded;
+      if (mounted && _cacheKey == key) {
+        setState(() => bytes = decoded);
+      }
+    } catch (_) {
+      if (_thumbMisses.length > 200) _thumbMisses.clear();
+      _thumbMisses.add(key);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final data = bytes;
+    if (data == null) {
+      return Icon(iconFor(widget.item), size: 48);
+    }
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(8),
+      child: Image.memory(
+        data,
+        width: 72,
+        height: 72,
+        fit: BoxFit.cover,
+        gaplessPlayback: true,
+        errorBuilder: (_, _, _) => Icon(iconFor(widget.item), size: 48),
+      ),
+    );
+  }
+}
 
 class Home extends StatefulWidget {
   const Home({super.key, required this.state});
@@ -315,13 +412,15 @@ class _HomeState extends State<Home> {
             item['icon'] as String,
             style: TextStyle(fontSize: state.grid ? 40 : 24),
           )
-        : Icon(
-            iconFor(item),
-            size: state.grid ? 48 : 28,
-            color: item['dir'] == true
-                ? Theme.of(context).colorScheme.primary
-                : null,
-          );
+        : (state.grid && _isImageItem(item))
+            ? _ThumbTile(state: state, item: item)
+            : Icon(
+                iconFor(item),
+                size: state.grid ? 48 : 28,
+                color: item['dir'] == true
+                    ? Theme.of(context).colorScheme.primary
+                    : null,
+              );
     final details = [
       if (item['dir'] != true) formatBytes(item['size'] as num),
       formatDate(item['modified'] as num),
