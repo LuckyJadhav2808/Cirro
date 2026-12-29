@@ -15,6 +15,8 @@ import kotlin.concurrent.thread
 /** Fragment activity (needed for biometrics) that accepts files from the share sheet. */
 class MainActivity : FlutterFragmentActivity() {
     private val received = mutableListOf<String>()
+    private var pendingFolderResult: MethodChannel.Result? = null
+    private val safFolderRequest = 4201
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -65,6 +67,45 @@ class MainActivity : FlutterFragmentActivity() {
                     else -> result.notImplemented()
                 }
             }
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "stowage/saf")
+            .setMethodCallHandler { call, result ->
+                if (call.method == "pickFolder") {
+                    if (pendingFolderResult != null) {
+                        result.error("busy", "A folder picker is already open", null)
+                        return@setMethodCallHandler
+                    }
+                    pendingFolderResult = result
+                    val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
+                    }
+                    @Suppress("DEPRECATION")
+                    startActivityForResult(intent, safFolderRequest)
+                } else {
+                    result.notImplemented()
+                }
+            }
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != safFolderRequest) return
+        val callback = pendingFolderResult ?: return
+        pendingFolderResult = null
+        val treeUri = if (resultCode == RESULT_OK) data?.data else null
+        if (treeUri != null) {
+            try {
+                contentResolver.takePersistableUriPermission(
+                    treeUri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                )
+            } catch (_: SecurityException) {
+                // Provider refused persistent grant; caller still gets temporary URI access.
+            }
+            callback.success(treeUri.toString())
+        } else {
+            callback.success(null)
+        }
     }
 
     @Suppress("DEPRECATION")

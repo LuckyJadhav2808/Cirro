@@ -49,6 +49,16 @@ const strings = <String, List<String>>{
     'Omitir archivos duplicados al subir',
     'Ignorer les doublons à l’envoi',
   ],
+  'mountWebDav': [
+    'Mount as read-only drive (WebDAV)',
+    'Montar como unidad (WebDAV solo lectura)',
+    'Monter en lecteur (WebDAV lecture seule)',
+  ],
+  'webDavHint': [
+    'Connect Windows Explorer, Finder, davfs2, or rclone to this local URL while Cirro is open. It stops automatically when you lock the drive.',
+    'Conecta el Explorador, Finder, davfs2 o rclone a esta URL local mientras Cirro esté abierto.',
+    'Connectez l’Explorateur, Finder, davfs2 ou rclone à cette URL locale tant que Cirro est ouvert.',
+  ],
   'unofficial': [
     'An unofficial app that uses the Telegram API. Not made or endorsed by Telegram.',
     'Aplicación no oficial que usa la API de Telegram. No creada ni respaldada por Telegram.',
@@ -444,6 +454,31 @@ const strings = <String, List<String>>{
     'Not enough free space on this device.',
     'No queda espacio en el dispositivo.',
     'Espace insuffisant sur l’appareil.',
+  ],
+  'e_locked': [
+    'This drive is locked.',
+    'Esta unidad está bloqueada.',
+    'Ce lecteur est verrouillé.',
+  ],
+  'e_not_found': [
+    'Item not found.',
+    'Elemento no encontrado.',
+    'Élément introuvable.',
+  ],
+  'e_corrupt': [
+    'Data verification failed.',
+    'Error al verificar los datos.',
+    'Échec de vérification des données.',
+  ],
+  'e_invalid': [
+    'Invalid input or action.',
+    'Entrada o acción no válida.',
+    'Entrée ou action invalide.',
+  ],
+  'e_internal': [
+    'Unexpected internal error.',
+    'Error interno inesperado.',
+    'Erreur interne inattendue.',
   ],
 };
 

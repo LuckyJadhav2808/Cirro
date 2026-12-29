@@ -9,6 +9,7 @@ use crate::remote::{
     telegram::{LoginStep, SavedSession, TelegramRemote},
 };
 use crate::transfer::{Job, Queue};
+use crate::webdav::WebDavServer;
 use crate::{Error, Result, crypto, names, share};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -91,6 +92,7 @@ pub struct App {
     accounts: Accounts,
     queue: Arc<Queue>,
     media: MediaServer,
+    webdav: WebDavServer,
     backups: Mutex<Vec<Backup>>,
     undo: Mutex<Vec<(String, i64, Vec<Op>)>>,
     _lock: std::fs::File,
@@ -456,6 +458,7 @@ impl App {
             accounts,
             queue,
             media: MediaServer::start().await?,
+            webdav: WebDavServer::start().await?,
             backups: Mutex::new(backups),
             undo: Default::default(),
             _lock: lock,
@@ -956,6 +959,7 @@ impl App {
                 }
                 account.meta.lock().expect("meta lock").signed_in = false;
                 self.media.revoke(None);
+                self.webdav.unmount(None);
                 self.accounts.lock().expect("accounts lock").remove(id);
                 if p["wipe"].as_bool().unwrap_or(false) {
                     self.queue.forget_account(id)?;
@@ -1138,6 +1142,7 @@ impl App {
                     .remove(&drive.channel);
                 account.save(&self.key)?;
                 self.media.revoke(Some(drive.channel));
+                self.webdav.unmount(Some(drive.channel));
                 self.queue
                     .suspend_drive(str_of(p, "account")?, drive.channel)?;
                 // Decrypted previews must not outlive the lock.
@@ -1723,6 +1728,16 @@ impl App {
                 let platform = p["platform"].as_str().unwrap_or(std::env::consts::OS);
                 let info = crate::update::check_for_update(current, platform).await?;
                 Ok(serde_json::to_value(info)?)
+            }
+            "webdav.start" => {
+                let (_, drive) = self.drive(p)?;
+                let url = self.webdav.mount(drive);
+                Ok(json!({ "url": url, "readOnly": true }))
+            }
+            "webdav.stop" => {
+                let (_, drive) = self.drive(p)?;
+                self.webdav.unmount(Some(drive.channel));
+                Ok(Value::Null)
             }
             "settings.set" => {
                 {

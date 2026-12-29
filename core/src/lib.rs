@@ -12,5 +12,6 @@ pub mod remote;
 pub mod share;
 pub mod transfer;
 pub mod update;
+pub mod webdav;
 
 pub use error::{Error, Result};

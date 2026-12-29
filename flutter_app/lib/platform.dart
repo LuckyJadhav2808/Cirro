@@ -15,6 +15,7 @@ class Device {
   static const _storage = FlutterSecureStorage();
   static const _share = MethodChannel('stowage/share');
   static const _transfers = MethodChannel('stowage/transfer_service');
+  static const _saf = MethodChannel('stowage/saf');
 
   /// 256-bit key held by the OS keystore (Keystore, Keychain, DPAPI, libsecret).
   /// It seals the session and drive keys, so there is no insecure fallback.
@@ -92,6 +93,16 @@ class Device {
       }
     } catch (_) {
       // Notification denial or background start restriction must not crash transfers.
+    }
+  }
+
+  /// Open Android's Storage Access Framework folder picker and return its URI.
+  static Future<String?> pickAndroidFolder() async {
+    if (!Platform.isAndroid) return null;
+    try {
+      return await _saf.invokeMethod<String>('pickFolder');
+    } catch (_) {
+      return null;
     }
   }
 }

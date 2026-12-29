@@ -68,6 +68,42 @@ class _SettingsState extends State<Settings> {
         Navigator.push(context, MaterialPageRoute<void>(builder: (_) => page)),
   );
 
+  Future<void> _mountWebDav() async {
+    await guard(context, () async {
+      final result = await state.core.call('webdav.start', state.target) as Json;
+      final url = result['url'] as String? ?? '';
+      if (!mounted) return;
+      await showDialog<void>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: Text(context.tr('mountWebDav')),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(context.tr('webDavHint')),
+              const SizedBox(height: 12),
+              SelectableText(
+                url,
+                style: const TextStyle(fontFamily: 'monospace'),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Clipboard.setData(ClipboardData(text: url)),
+              child: Text(context.tr('copyKey')),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(context),
+              child: Text(context.tr('ok')),
+            ),
+          ],
+        ),
+      );
+    });
+  }
+
   Future<void> _checkUpdates() async {
     await guard(context, () async {
       final result = await state.core.call('app.checkUpdate', {
@@ -278,6 +314,12 @@ class _SettingsState extends State<Settings> {
                   final dest = await FilePicker.getDirectoryPath();
                   if (dest != null) await state.run('export', {'dest': dest});
                 }),
+              ),
+            if (!Platform.isAndroid)
+              ListTile(
+                leading: const Icon(Icons.dns_outlined),
+                title: Text(context.tr('mountWebDav')),
+                onTap: _mountWebDav,
               ),
             if (state.drive?['encrypted'] == true)
               ListTile(

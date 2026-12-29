@@ -1,0 +1,348 @@
+//! Read-only loopback WebDAV server so users can browse or mount a drive in
+//! Explorer, Finder, davfs2, or rclone without kernel drivers or extra servers.
+//!
+//! Each mount uses an unguessable random token path and is revoked on lock or
+//! logout, matching the security model of `crate::media::MediaServer`.
+use crate::engine::Drive;
+use crate::index::Node;
+use crate::{Result, crypto};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+
+type Mounts = Arc<Mutex<HashMap<String, Arc<Drive>>>>;
+
+pub struct WebDavServer {
+    pub port: u16,
+    mounts: Mounts,
+}
+
+impl WebDavServer {
+    pub async fn start() -> Result<Self> {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let port = listener.local_addr()?.port();
+        let mounts: Mounts = Default::default();
+        let shared = mounts.clone();
+        tokio::spawn(async move {
+            while let Ok((socket, _)) = listener.accept().await {
+                let mounts = shared.clone();
+                tokio::spawn(async move {
+                    let _ = serve(socket, mounts).await;
+                });
+            }
+        });
+        Ok(Self { port, mounts })
+    }
+
+    pub fn mount(&self, drive: Arc<Drive>) -> String {
+        let token = crypto::hex(&crypto::random::<16>());
+        let channel = drive.channel;
+        let mut mounts = self.mounts.lock().expect("webdav lock");
+        // Replace any existing mount for this drive so old tokens stop working.
+        mounts.retain(|_, d| d.channel != channel);
+        mounts.insert(token.clone(), drive);
+        format!("http://127.0.0.1:{}/{token}/", self.port)
+    }
+
+    pub fn unmount(&self, channel: Option<i64>) {
+        let mut mounts = self.mounts.lock().expect("webdav lock");
+        match channel {
+            Some(c) => mounts.retain(|_, d| d.channel != c),
+            None => mounts.clear(),
+        }
+    }
+}
+
+fn xml_escape(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&apos;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+fn percent_decode(raw: &str) -> Option<String> {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            if i + 2 >= bytes.len() {
+                return None;
+            }
+            let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).ok()?;
+            let val = u8::from_str_radix(hex, 16).ok()?;
+            out.push(val);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+fn percent_encode_segment(segment: &str) -> String {
+    let mut out = String::with_capacity(segment.len());
+    for b in segment.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+/// Split a percent-encoded WebDAV sub-path into safe segments. Rejects `..`.
+pub fn safe_segments(sub_path: &str) -> Option<Vec<String>> {
+    let decoded = percent_decode(sub_path)?;
+    let mut segments = Vec::new();
+    for seg in decoded.split('/') {
+        if seg.is_empty() || seg == "." {
+            continue;
+        }
+        if seg == ".." || seg.contains('\0') {
+            return None;
+        }
+        segments.push(seg.to_string());
+    }
+    Some(segments)
+}
+
+fn resolve_node(drive: &Drive, segments: &[String]) -> Option<Option<Node>> {
+    let state = drive.state.lock().expect("state lock");
+    if segments.is_empty() {
+        return Some(None); // Root collection
+    }
+    let mut parent = String::new();
+    let mut current: Option<Node> = None;
+    for seg in segments {
+        let lower = seg.to_lowercase();
+        let next = state
+            .nodes
+            .values()
+            .find(|n| !n.trashed && n.parent == parent && n.name.to_lowercase() == lower)?;
+        parent = next.id.clone();
+        current = Some(next.clone());
+    }
+    Some(current)
+}
+
+fn propfind_xml(base_href: &str, items: &[(String, bool, u64)]) -> String {
+    let mut xml =
+        String::from(r#"<?xml version="1.0" encoding="utf-8"?><D:multistatus xmlns:D="DAV:">"#);
+    for (href, is_dir, size) in items {
+        let full = if href.is_empty() {
+            base_href.to_string()
+        } else {
+            format!("{base_href}{href}")
+        };
+        xml.push_str("<D:response><D:href>");
+        xml.push_str(&xml_escape(&full));
+        xml.push_str("</D:href><D:propstat><D:prop>");
+        if *is_dir {
+            xml.push_str("<D:resourcetype><D:collection/></D:resourcetype>");
+        } else {
+            xml.push_str("<D:resourcetype/>");
+            xml.push_str(&format!("<D:getcontentlength>{size}</D:getcontentlength>"));
+        }
+        xml.push_str("</D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>");
+    }
+    xml.push_str("</D:multistatus>");
+    xml
+}
+
+async fn write_simple(socket: &mut TcpStream, status: &str, body: &str, ct: &str) -> Result<()> {
+    let resp = format!(
+        "HTTP/1.1 {status}\r\nContent-Type: {ct}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    socket.write_all(resp.as_bytes()).await?;
+    socket.shutdown().await?;
+    Ok(())
+}
+
+async fn serve(mut socket: TcpStream, mounts: Mounts) -> Result<()> {
+    let mut head = Vec::new();
+    let mut buf = [0u8; 1024];
+    while !head.windows(4).any(|w| w == b"\r\n\r\n") {
+        let n = socket.read(&mut buf).await?;
+        if n == 0 || head.len() > 16 * 1024 {
+            return Ok(());
+        }
+        head.extend_from_slice(&buf[..n]);
+    }
+    let head = String::from_utf8_lossy(&head);
+    let mut first = head.lines().next().unwrap_or("").split(' ');
+    let (method, raw_path) = (first.next().unwrap_or(""), first.next().unwrap_or(""));
+    let path_only = raw_path.split('?').next().unwrap_or("");
+    let trimmed = path_only.trim_start_matches('/');
+    let (token, sub) = match trimmed.split_once('/') {
+        Some((t, rest)) => (t, rest),
+        None => (trimmed, ""),
+    };
+    let Some(drive) = mounts.lock().expect("webdav lock").get(token).cloned() else {
+        return write_simple(&mut socket, "404 Not Found", "", "text/plain").await;
+    };
+    let Some(segments) = safe_segments(sub) else {
+        return write_simple(&mut socket, "400 Bad Request", "", "text/plain").await;
+    };
+
+    match method {
+        "OPTIONS" => {
+            let resp = "HTTP/1.1 200 OK\r\nDAV: 1\r\nAllow: OPTIONS, PROPFIND, GET, HEAD\r\nMS-Author-Via: DAV\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+            socket.write_all(resp.as_bytes()).await?;
+            socket.shutdown().await?;
+            Ok(())
+        }
+        "PROPFIND" => {
+            let depth = head
+                .lines()
+                .find_map(|l| {
+                    let (k, v) = l.split_once(':')?;
+                    k.eq_ignore_ascii_case("depth").then(|| v.trim())
+                })
+                .unwrap_or("1");
+            let Some(resolved) = resolve_node(&drive, &segments) else {
+                return write_simple(&mut socket, "404 Not Found", "", "text/plain").await;
+            };
+            let base = if segments.is_empty() {
+                format!("/{token}/")
+            } else {
+                let encoded = segments
+                    .iter()
+                    .map(|s| percent_encode_segment(s))
+                    .collect::<Vec<_>>()
+                    .join("/");
+                if resolved.as_ref().is_none_or(|n| n.dir) {
+                    format!("/{token}/{encoded}/")
+                } else {
+                    format!("/{token}/{encoded}")
+                }
+            };
+            let mut items = Vec::new();
+            match resolved {
+                None => {
+                    items.push((String::new(), true, 0));
+                    if depth != "0" {
+                        let state = drive.state.lock().expect("state lock");
+                        for n in state
+                            .nodes
+                            .values()
+                            .filter(|n| !n.trashed && n.parent.is_empty())
+                        {
+                            let mut href = percent_encode_segment(&n.name);
+                            if n.dir {
+                                href.push('/');
+                            }
+                            items.push((href, n.dir, n.size));
+                        }
+                    }
+                }
+                Some(ref node) if node.dir => {
+                    items.push((String::new(), true, 0));
+                    if depth != "0" {
+                        let state = drive.state.lock().expect("state lock");
+                        for n in state
+                            .nodes
+                            .values()
+                            .filter(|n| !n.trashed && n.parent == node.id)
+                        {
+                            let mut href = percent_encode_segment(&n.name);
+                            if n.dir {
+                                href.push('/');
+                            }
+                            items.push((href, n.dir, n.size));
+                        }
+                    }
+                }
+                Some(node) => {
+                    items.push((String::new(), false, node.size));
+                }
+            }
+            let xml = propfind_xml(&base, &items);
+            write_simple(
+                &mut socket,
+                "207 Multi-Status",
+                &xml,
+                "application/xml; charset=utf-8",
+            )
+            .await
+        }
+        "GET" | "HEAD" => {
+            let Some(Some(node)) = resolve_node(&drive, &segments) else {
+                return write_simple(&mut socket, "404 Not Found", "", "text/plain").await;
+            };
+            if node.dir {
+                return write_simple(
+                    &mut socket,
+                    "405 Method Not Allowed",
+                    "Use PROPFIND on folders",
+                    "text/plain",
+                )
+                .await;
+            }
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n",
+                node.size
+            );
+            socket.write_all(resp.as_bytes()).await?;
+            let mut at = 0u64;
+            while method == "GET" && at < node.size {
+                let data = drive
+                    .read_range(&node, at, (node.size - at).min(256 * 1024) as usize)
+                    .await?;
+                if data.is_empty() {
+                    break;
+                }
+                socket.write_all(&data).await?;
+                at += data.len() as u64;
+            }
+            socket.shutdown().await?;
+            Ok(())
+        }
+        _ => {
+            write_simple(
+                &mut socket,
+                "405 Method Not Allowed",
+                "Read-only WebDAV mount",
+                "text/plain",
+            )
+            .await
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn safe_segments_decodes_and_blocks_traversal() {
+        assert_eq!(
+            safe_segments("docs/my%20file.pdf"),
+            Some(vec!["docs".into(), "my file.pdf".into()])
+        );
+        assert_eq!(safe_segments(""), Some(vec![]));
+        assert_eq!(safe_segments("../secret"), None);
+        assert_eq!(safe_segments("docs/%2e%2e/secret"), None);
+    }
+
+    #[test]
+    fn propfind_xml_escapes_special_characters() {
+        let xml = propfind_xml("/tok/", &[("a%26b.txt".into(), false, 42)]);
+        assert!(xml.contains("<D:href>/tok/a%26b.txt</D:href>"));
+        assert!(xml.contains("<D:getcontentlength>42</D:getcontentlength>"));
+        let esc = xml_escape("a<b&c>\"'");
+        assert_eq!(esc, "a&lt;b&amp;c&gt;&quot;&apos;");
+    }
+}
