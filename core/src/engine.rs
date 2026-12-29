@@ -222,12 +222,17 @@ impl Drive {
             state: Default::default(),
             cache,
         };
-        let cached = drive.cached()?;
-        let mut state = drive.state.lock().expect("state lock");
-        for m in &cached {
-            state.apply(m, drive.key.as_ref());
+        if let Some(snap_state) = drive.load_snapshot() {
+            *drive.state.lock().expect("state lock") = snap_state;
+        } else {
+            let cached = drive.cached()?;
+            let mut state = drive.state.lock().expect("state lock");
+            for m in &cached {
+                state.apply(m, drive.key.as_ref());
+            }
+            drop(state);
+            let _ = drive.save_snapshot();
         }
-        drop(state);
         Ok(drive)
     }
 
@@ -264,9 +269,41 @@ impl Drive {
             "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;
              CREATE TABLE IF NOT EXISTS msg(channel INTEGER, id INTEGER, date INTEGER, text TEXT,
                size INTEGER, name TEXT, PRIMARY KEY(channel, id));
-             CREATE TABLE IF NOT EXISTS mark(channel INTEGER PRIMARY KEY, id INTEGER);",
+             CREATE TABLE IF NOT EXISTS mark(channel INTEGER PRIMARY KEY, id INTEGER);
+             CREATE TABLE IF NOT EXISTS snap(channel INTEGER PRIMARY KEY, data BLOB);",
         )?;
         Ok(db)
+    }
+
+    fn load_snapshot(&self) -> Option<State> {
+        let db = self.cache_db().ok()?;
+        let raw: Vec<u8> = db
+            .query_row(
+                "SELECT data FROM snap WHERE channel=?1",
+                [self.channel],
+                |r| r.get(0),
+            )
+            .ok()?;
+        let json = match &self.key {
+            Some(k) => crypto::open(k, b"stowage/snapshot/v1", &raw).ok()?,
+            None => raw,
+        };
+        let snap: crate::index::IndexSnapshot = serde_json::from_slice(&json).ok()?;
+        State::from_snapshot(snap).ok()
+    }
+
+    fn save_snapshot(&self) -> Result<()> {
+        let snap = self.state.lock().expect("state lock").to_snapshot();
+        let json = serde_json::to_vec(&snap)?;
+        let data = match &self.key {
+            Some(k) => crypto::seal(k, b"stowage/snapshot/v1", &json),
+            None => json,
+        };
+        self.cache_db()?.execute(
+            "INSERT OR REPLACE INTO snap VALUES (?1, ?2)",
+            rusqlite::params![self.channel, data],
+        )?;
+        Ok(())
     }
 
     fn cached(&self) -> Result<Vec<Msg>> {
@@ -342,13 +379,17 @@ impl Drive {
             let state = self.state.lock().expect("state lock");
             fresh.iter().any(|m| m.id < state.last_msg)
         };
+        let changed = full || late || !fresh.is_empty();
         if full || late {
             self.refold()?;
-        } else {
+        } else if !fresh.is_empty() {
             let mut state = self.state.lock().expect("state lock");
             for m in fresh {
                 state.apply(m, self.key.as_ref());
             }
+        }
+        if changed {
+            let _ = self.save_snapshot();
         }
         Ok(())
     }

@@ -46,6 +46,7 @@ class AppState extends ChangeNotifier {
   int _ticks = 0;
   int _doneCount = 0;
   bool _busy = false;
+  bool _transferNotifOn = false;
   bool _disposed = false;
 
   Json? get drive => drives.where((d) => d['channel'] == channel).firstOrNull;
@@ -231,7 +232,17 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> _deviceTick() async {
-    await Device.keepAwake(activeTransfers > 0 && !held);
+    final running = activeTransfers > 0 && !held;
+    await Device.keepAwake(running);
+    if (running != _transferNotifOn) {
+      _transferNotifOn = running;
+      await Device.setTransferActive(
+        running,
+        text: running
+            ? '$activeTransfers active transfer${activeTransfers == 1 ? '' : 's'}…'
+            : null,
+      );
+    }
     if (_ticks % 5 != 1) return;
     final net = await Device.network();
     await core.call('network', {
