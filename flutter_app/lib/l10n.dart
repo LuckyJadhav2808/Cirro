@@ -24,6 +24,26 @@ const strings = <String, List<String>>{
     'Mot de passe du lecteur mis à jour.',
   ],
   'copyKey': ['Copy', 'Copiar', 'Copier'],
+  'checkUpdates': [
+    'Check for updates',
+    'Buscar actualizaciones',
+    'Vérifier les mises à jour',
+  ],
+  'upToDate': [
+    'You are on the latest version.',
+    'Ya tienes la última versión.',
+    'Vous utilisez la dernière version.',
+  ],
+  'noReleases': [
+    'No published releases yet.',
+    'Aún no hay versiones publicadas.',
+    'Aucune version publiée pour le moment.',
+  ],
+  'updateAvailable': [
+    'Update available',
+    'Actualización disponible',
+    'Mise à jour disponible',
+  ],
   'unofficial': [
     'An unofficial app that uses the Telegram API. Not made or endorsed by Telegram.',
     'Aplicación no oficial que usa la API de Telegram. No creada ni respaldada por Telegram.',

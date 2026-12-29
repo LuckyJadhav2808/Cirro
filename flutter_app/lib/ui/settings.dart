@@ -68,6 +68,66 @@ class _SettingsState extends State<Settings> {
         Navigator.push(context, MaterialPageRoute<void>(builder: (_) => page)),
   );
 
+  Future<void> _checkUpdates() async {
+    await guard(context, () async {
+      final result = await state.core.call('app.checkUpdate', {
+        'version': '1.0.0',
+        'platform': Platform.operatingSystem,
+      }) as Json;
+      if (!mounted) return;
+      if (result['updateAvailable'] != true) {
+        final reason = result['reason'] as String?;
+        final key = reason == 'no_releases' || reason == 'no_stable_release'
+            ? 'noReleases'
+            : 'upToDate';
+        toast(context, context.tr(key));
+        return;
+      }
+      final latest = result['latestVersion'] as String? ?? '';
+      final url =
+          (result['downloadUrl'] ?? result['releaseUrl']) as String? ?? '';
+      final sha = result['sha256'] as String?;
+      final notes = result['notes'] as String?;
+      await showDialog<void>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: Text('${context.tr('updateAvailable')}: $latest'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if (notes != null && notes.isNotEmpty) ...[
+                  Text(notes),
+                  const SizedBox(height: 12),
+                ],
+                if (url.isNotEmpty) SelectableText(url),
+                if (sha != null) ...[
+                  const SizedBox(height: 8),
+                  SelectableText(
+                    'SHA-256: $sha',
+                    style: const TextStyle(fontFamily: 'monospace', fontSize: 12),
+                  ),
+                ],
+              ],
+            ),
+          ),
+          actions: [
+            if (url.isNotEmpty)
+              TextButton(
+                onPressed: () => Clipboard.setData(ClipboardData(text: url)),
+                child: Text(context.tr('copyKey')),
+              ),
+            FilledButton(
+              onPressed: () => Navigator.pop(context),
+              child: Text(context.tr('ok')),
+            ),
+          ],
+        ),
+      );
+    });
+  }
+
   Future<void> _rotateDriveKeys() async {
     final controller = TextEditingController();
     var rotateRecovery = false;
@@ -252,6 +312,11 @@ class _SettingsState extends State<Settings> {
                 if (mounted) setState(() => appLock = v);
               },
             ),
+          ListTile(
+            leading: const Icon(Icons.system_update_outlined),
+            title: Text(context.tr('checkUpdates')),
+            onTap: _checkUpdates,
+          ),
           ListTile(
             title: Text(context.tr('clearCache')),
             onTap: () => guard(context, () async {

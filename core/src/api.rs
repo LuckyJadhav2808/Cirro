@@ -1612,6 +1612,12 @@ impl App {
             "settings.get" => Ok(serde_json::to_value(
                 &*self.settings.lock().expect("settings lock"),
             )?),
+            "app.checkUpdate" => {
+                let current = p["version"].as_str().unwrap_or("1.0.0");
+                let platform = p["platform"].as_str().unwrap_or(std::env::consts::OS);
+                let info = crate::update::check_for_update(current, platform).await?;
+                Ok(serde_json::to_value(info)?)
+            }
             "settings.set" => {
                 {
                     let mut settings = self.settings.lock().expect("settings lock");

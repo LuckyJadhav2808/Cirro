@@ -16,8 +16,6 @@ jobs:
             target: linux
           - os: windows-latest
             target: windows
-          - os: macos-latest
-            target: macos
     runs-on: ${{ matrix.os }}
     env:
       TG_API_ID: ${{ secrets.TG_API_ID }}
@@ -110,6 +108,8 @@ jobs:
         with:
           path: artifacts
           merge-multiple: true
+      - name: Generate SHA256SUMS.txt
+        run: (cd artifacts && sha256sum * > SHA256SUMS.txt)
       - uses: softprops/action-gh-release@v2
         with:
           draft: true
