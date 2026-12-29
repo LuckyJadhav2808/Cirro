@@ -2,6 +2,7 @@ package app.stowage.stowage
 
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.provider.OpenableColumns
 import io.flutter.embedding.android.FlutterFragmentActivity
@@ -36,6 +37,32 @@ class MainActivity : FlutterFragmentActivity() {
                     }
                 } else {
                     result.notImplemented()
+                }
+            }
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "stowage/transfer_service")
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "start" -> {
+                        val text = call.argument<String>("text") ?: "Transfers in progress…"
+                        val svc = Intent(this, TransferService::class.java).apply {
+                            action = TransferService.ACTION_START
+                            putExtra(TransferService.EXTRA_TEXT, text)
+                        }
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                            startForegroundService(svc)
+                        } else {
+                            startService(svc)
+                        }
+                        result.success(null)
+                    }
+                    "stop" -> {
+                        val svc = Intent(this, TransferService::class.java).apply {
+                            action = TransferService.ACTION_STOP
+                        }
+                        startService(svc)
+                        result.success(null)
+                    }
+                    else -> result.notImplemented()
                 }
             }
     }

@@ -5,10 +5,10 @@ use crate::crypto::MasterKey;
 use crate::format::{FileMeta, Op, PartMeta, Record};
 use crate::names;
 use crate::remote::Msg;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-#[derive(Clone, Debug, Serialize, Default)]
+#[derive(Clone, Debug, Serialize, Deserialize, Default)]
 pub struct Version {
     pub blob: String,
     pub size: u64,
@@ -16,7 +16,7 @@ pub struct Version {
     pub parts: u32,
 }
 
-#[derive(Clone, Debug, Serialize, Default)]
+#[derive(Clone, Debug, Serialize, Deserialize, Default)]
 pub struct Node {
     pub id: String,
     pub parent: String,
@@ -36,7 +36,7 @@ pub struct Node {
     pub icon: String,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct PartLoc {
     pub msg: i32,
     pub date: i64,
@@ -61,7 +61,54 @@ fn valid_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric())
 }
 
+/// Compact, versioned snapshot of folded drive state for fast reloads.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct IndexSnapshot {
+    pub version: u32,
+    pub last_msg: i32,
+    pub nodes: Vec<Node>,
+    pub blobs: HashMap<String, BTreeMap<u32, PartLoc>>,
+}
+
 impl State {
+    pub fn to_snapshot(&self) -> IndexSnapshot {
+        IndexSnapshot {
+            version: 1,
+            last_msg: self.last_msg,
+            nodes: self.nodes.values().cloned().collect(),
+            blobs: self.blobs.clone(),
+        }
+    }
+
+    pub fn from_snapshot(snap: IndexSnapshot) -> Result<Self> {
+        if snap.version != 1 {
+            return Err(crate::Error::Invalid(format!(
+                "unsupported snapshot version {}",
+                snap.version
+            )));
+        }
+        let mut nodes = HashMap::with_capacity(snap.nodes.len());
+        let mut taken = HashMap::new();
+        for node in snap.nodes {
+            if !node.trashed {
+                taken.insert(
+                    (node.parent.clone(), node.name.to_lowercase()),
+                    node.id.clone(),
+                );
+            }
+            nodes.insert(node.id.clone(), node);
+        }
+        Ok(Self {
+            nodes,
+            blobs: snap.blobs,
+            activity: Vec::new(),
+            last_msg: snap.last_msg,
+            revision: 1,
+            taken,
+            search: None,
+        })
+    }
+
     pub fn apply(&mut self, msg: &Msg, key: Option<&MasterKey>) {
         self.last_msg = self.last_msg.max(msg.id);
         self.revision += 1;
@@ -486,5 +533,45 @@ mod tests {
         .unwrap();
         s.apply(&msg(2, trash, None), None);
         assert_eq!(s.find_duplicate_blob(123, "abc123"), None);
+    }
+
+    #[test]
+    fn index_snapshot_round_trips_state_and_rejects_unknown_version() {
+        let mut s = State::default();
+        let file = FileMeta {
+            id: "f1".into(),
+            par: String::new(),
+            n: "notes.md".into(),
+            sz: 42,
+            mt: 500,
+            blob: "b1".into(),
+            parts: 1,
+            rep: false,
+        };
+        let part = PartMeta {
+            blob: "b1".into(),
+            i: 0,
+            sz: 42,
+            h: "deadbeef".into(),
+            salt: String::new(),
+        };
+        let rec = Record::File { file, part }.encode(None).unwrap();
+        s.apply(&msg(7, rec, Some((42, "notes.md".into()))), None);
+
+        let snap = s.to_snapshot();
+        let json = serde_json::to_vec(&snap).unwrap();
+        let decoded: IndexSnapshot = serde_json::from_slice(&json).unwrap();
+        let restored = State::from_snapshot(decoded).unwrap();
+        assert_eq!(restored.last_msg, 7);
+        assert_eq!(restored.nodes.len(), 1);
+        assert_eq!(restored.nodes["f1"].name, "notes.md");
+        assert_eq!(
+            restored.find_duplicate_blob(42, "deadbeef").as_deref(),
+            Some("b1")
+        );
+
+        let mut bad = snap;
+        bad.version = 99;
+        assert!(State::from_snapshot(bad).is_err());
     }
 }

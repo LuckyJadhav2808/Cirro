@@ -14,6 +14,7 @@ import 'package:wakelock_plus/wakelock_plus.dart';
 class Device {
   static const _storage = FlutterSecureStorage();
   static const _share = MethodChannel('stowage/share');
+  static const _transfers = MethodChannel('stowage/transfer_service');
 
   /// 256-bit key held by the OS keystore (Keystore, Keychain, DPAPI, libsecret).
   /// It seals the session and drive keys, so there is no insecure fallback.
@@ -76,5 +77,21 @@ class Device {
   static Future<List<String>> takeSharedFiles() async {
     if (!Platform.isAndroid) return const [];
     return await _share.invokeListMethod<String>('take') ?? const [];
+  }
+
+  /// Show or dismiss the Android dataSync foreground service notification.
+  static Future<void> setTransferActive(bool active, {String? text}) async {
+    if (!Platform.isAndroid) return;
+    try {
+      if (active) {
+        await _transfers.invokeMethod<void>('start', {
+          if (text != null) 'text': text,
+        });
+      } else {
+        await _transfers.invokeMethod<void>('stop');
+      }
+    } catch (_) {
+      // Notification denial or background start restriction must not crash transfers.
+    }
   }
 }
