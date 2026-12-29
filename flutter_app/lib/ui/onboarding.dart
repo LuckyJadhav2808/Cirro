@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
 import '../core/core.dart';
+import '../platform.dart';
 import '../state.dart';
 import 'common.dart';
 
@@ -32,6 +33,45 @@ class _SignInState extends State<SignIn> {
   Timer? timer;
 
   @override
+  void initState() {
+    super.initState();
+    _restorePending();
+  }
+
+  Future<void> _restorePending() async {
+    if (widget.adding || !widget.state.device) return;
+    final savedStep = await Device.readPreference('pending-login-step');
+    final savedAccount = await Device.readPreference('pending-login-account');
+    final savedHint = await Device.readPreference('pending-login-hint');
+    if (!mounted || savedAccount == null || savedAccount.isEmpty) return;
+    if (savedStep == 'code' || savedStep == 'password') {
+      setState(() {
+        account = savedAccount;
+        hint = savedHint?.isNotEmpty == true ? savedHint : null;
+        step = savedStep == 'password' ? _Step.password : _Step.code;
+      });
+    }
+  }
+
+  Future<void> _savePending(_Step target) async {
+    if (widget.adding || !widget.state.device) return;
+    if (target == _Step.code || target == _Step.password) {
+      await Device.writePreference('pending-login-step', target.name);
+      await Device.writePreference('pending-login-account', account ?? '');
+      await Device.writePreference('pending-login-hint', hint ?? '');
+    } else {
+      await _clearPending();
+    }
+  }
+
+  Future<void> _clearPending() async {
+    if (!widget.state.device) return;
+    await Device.writePreference('pending-login-step', '');
+    await Device.writePreference('pending-login-account', '');
+    await Device.writePreference('pending-login-hint', '');
+  }
+
+  @override
   void dispose() {
     timer?.cancel();
     input.dispose();
@@ -47,6 +87,7 @@ class _SignInState extends State<SignIn> {
       input.clear();
       error = null;
     });
+    unawaited(_savePending(next));
   }
 
   Future<void> _work(Future<void> Function() action) async {
@@ -58,10 +99,18 @@ class _SignInState extends State<SignIn> {
       await action();
     } catch (e) {
       if (mounted) {
-        setState(() => error = errorText(context, e));
-        if (e is CoreException && e.code == 'PHONE_CODE_EXPIRED') {
-          step = _Step.phone;
-        }
+        final msg = errorText(context, e);
+        final lostCode = e is CoreException &&
+            (e.code == 'PHONE_CODE_EXPIRED' ||
+                e.message.toLowerCase().contains('request a new code'));
+        setState(() {
+          error = msg;
+          if (lostCode) {
+            step = _Step.phone;
+            input.clear();
+          }
+        });
+        if (lostCode) unawaited(_clearPending());
       }
     } finally {
       if (mounted) setState(() => busy = false);
@@ -72,6 +121,7 @@ class _SignInState extends State<SignIn> {
     switch (result['step']) {
       case 'done':
         timer?.cancel();
+        await _clearPending();
         await widget.state.loadAccounts(account);
         if (mounted && widget.adding) Navigator.pop(context);
       case 'code':
@@ -136,12 +186,13 @@ class _SignInState extends State<SignIn> {
   });
 
   void _submit() {
-    final value = input.text.trim();
-    if (value.isEmpty) return;
+    final raw = input.text.trim();
+    if (raw.isEmpty) return;
+    final code = raw.replaceAll(RegExp(r'[\s-]+'), '');
     _work(
       () => switch (step) {
-        _Step.phone => _login('login.phone', {'phone': value}),
-        _Step.code => _login('login.code', {'code': value}),
+        _Step.phone => _login('login.phone', {'phone': raw}),
+        _Step.code => _login('login.code', {'code': code}),
         _ => _login('login.password', {'password': input.text}),
       },
     );
