@@ -97,17 +97,16 @@ def main() -> None:
         ("mipmap-xxxhdpi", 192),
     ]:
         target = android_res / folder / "ic_launcher.png"
-        if target.parent.exists():
-            save_resized(master, target, sz)
+        save_resized(master, target, sz)
 
     # Windows multi-resolution app icon
     win_ico = ROOT / "flutter_app" / "windows" / "runner" / "resources" / "app_icon.ico"
-    if win_ico.parent.exists():
-        master.save(
-            win_ico,
-            format="ICO",
-            sizes=[(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (256, 256)],
-        )
+    win_ico.parent.mkdir(parents=True, exist_ok=True)
+    master.save(
+        win_ico,
+        format="ICO",
+        sizes=[(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (256, 256)],
+    )
 
     # macOS AppIcon set
     mac_dir = ROOT / "flutter_app" / "macos" / "Runner" / "Assets.xcassets" / "AppIcon.appiconset"
