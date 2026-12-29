@@ -6,7 +6,7 @@
 
 | Check | Result |
 | --- | --- |
-| `cargo test --release --lib` | 26 unit tests pass (crypto, names, Telegram retry/MIME, key rotation, update checker, duplicate lookup, TAR listing, IndexSnapshot, intra-part resume state, WebDAV) |
+| `cargo test --release --lib` | 29 unit tests pass (crypto, names, Telegram retry/MIME, key rotation, update checker, duplicate lookup, TAR listing, IndexSnapshot, intra-part resume state, WebDAV, encrypted thumbnails) |
 | `cargo test --release` (`tests/e2e.rs`) | 14 behaviour tests pass |
 | `cargo clippy --all-targets -- -D warnings`, `cargo fmt --check` | clean |
 | Web `typecheck`, `lint`, `npm test` (9/9), `npm run build` | pass (builds cleanly without `DATABASE_URL`) |
@@ -39,6 +39,7 @@
 - **Read-only loopback WebDAV mount server** (`core/src/webdav.rs`, `webdav.start` / `webdav.stop`, Settings UI)
 - **Android SAF folder picker channel** (`ACTION_OPEN_DOCUMENT_TREE` in `MainActivity.kt` + `Device.pickAndroidFolder`)
 - **Complete core error translations** (`en`/`es`/`fr` for all `Error::code()` variants in `l10n.dart`)
+- **Encrypted-at-rest image thumbnails** (`core/src/thumbs.rs`, `image 0.25`, `preview.thumb` command)
 
 ## Not built
 

@@ -286,6 +286,10 @@ impl Drive {
         Ok((updated, recovery))
     }
 
+    pub fn master_key(&self) -> Option<&MasterKey> {
+        self.key.as_ref()
+    }
+
     pub fn name(&self) -> String {
         match (&self.descriptor.enc, &self.key) {
             (Some(e), Some(k)) => crypto::open_b64(k, b"stowage/name/v1", &e.sealed_name)

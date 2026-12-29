@@ -1739,6 +1739,30 @@ impl App {
                 self.webdav.unmount(Some(drive.channel));
                 Ok(Value::Null)
             }
+            "preview.thumb" => {
+                let (account, drive) = self.drive(p)?;
+                let node = drive.node(str_of(p, "id")?)?;
+                if node.dir
+                    || !crate::thumbs::is_image_name(&node.name)
+                    || node.size > crate::thumbs::THUMB_MAX_SOURCE_BYTES
+                {
+                    return Ok(json!({ "mime": Value::Null }));
+                }
+                let cache_dir = account.dir.join("cache");
+                let key = drive.master_key();
+                let jpeg = if let Some(cached) =
+                    crate::thumbs::load_thumbnail(&cache_dir, &node.blob, key)
+                {
+                    cached
+                } else {
+                    let bytes = drive.read_range(&node, 0, node.size as usize).await?;
+                    let thumb = crate::thumbs::generate_thumbnail(&bytes)?;
+                    let _ = crate::thumbs::save_thumbnail(&cache_dir, &node.blob, key, &thumb);
+                    thumb
+                };
+                use base64::{Engine, engine::general_purpose::STANDARD as B64};
+                Ok(json!({ "mime": "image/jpeg", "data": B64.encode(jpeg) }))
+            }
             "settings.set" => {
                 {
                     let mut settings = self.settings.lock().expect("settings lock");

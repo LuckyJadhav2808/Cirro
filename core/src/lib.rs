@@ -10,6 +10,7 @@ pub mod media;
 pub mod names;
 pub mod remote;
 pub mod share;
+pub mod thumbs;
 pub mod transfer;
 pub mod update;
 pub mod webdav;
