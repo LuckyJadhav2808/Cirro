@@ -237,6 +237,22 @@ impl Queue {
         Ok(n as usize)
     }
 
+    /// Source paths of uploads that have not completed or failed yet.
+    pub fn active_upload_paths(&self) -> Result<Vec<PathBuf>> {
+        let db = self.db.lock().expect("db lock");
+        let mut stmt = db.prepare(
+            "SELECT job FROM task WHERE state IN ('queued','running','waiting','paused','locked')",
+        )?;
+        let mut rows = stmt.query([])?;
+        let mut out = Vec::new();
+        while let Some(r) = rows.next()? {
+            if let Ok(Job::Upload(u)) = self.unseal(&r.get::<_, Vec<u8>>(0)?) {
+                out.push(u.path);
+            }
+        }
+        Ok(out)
+    }
+
     pub fn list(&self, limit: usize) -> Result<Vec<TaskView>> {
         let mut running = self.running.lock().expect("running lock");
         let db = self.db.lock().expect("db lock");

@@ -499,6 +499,8 @@ impl Drive {
         self.sync(false).await?;
         let before = self.state.lock().expect("state lock").referenced();
         self.apply(vec![Op::Delete { ids }]).await?;
+        // Re-sync before deleting physical blobs to narrow the concurrent delete+copy race.
+        self.sync(false).await?;
         let doomed: Vec<i32> = {
             let state = self.state.lock().expect("state lock");
             let after = state.referenced();

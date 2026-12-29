@@ -362,6 +362,24 @@ impl State {
         (0..count).map(|i| map.get(&i).cloned()).collect()
     }
 
+    /// Find an existing non-trashed single-part file with the exact same size
+    /// and SHA-256 plaintext hash so uploads can reuse its blob without re-sending.
+    pub fn find_duplicate_blob(&self, size: u64, sha256_hex: &str) -> Option<String> {
+        if sha256_hex.is_empty() {
+            return None;
+        }
+        self.nodes
+            .values()
+            .filter(|n| !n.dir && !n.trashed && n.size == size && n.parts == 1)
+            .find(|n| {
+                self.blobs
+                    .get(&n.blob)
+                    .and_then(|parts| parts.get(&0))
+                    .is_some_and(|p| !p.raw && p.meta.h == sha256_hex)
+            })
+            .map(|n| n.blob.clone())
+    }
+
     /// Every blob that some file or version still needs.
     pub fn referenced(&self) -> HashSet<String> {
         self.nodes
@@ -410,5 +428,63 @@ impl State {
             .query_map([terms.join(" ")], |r| r.get(0))?
             .collect::<std::result::Result<Vec<String>, _>>()?;
         Ok(ids)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn msg(id: i32, text: String, doc: Option<(u64, String)>) -> Msg {
+        Msg {
+            id,
+            date: 1000 + id as i64,
+            text,
+            doc,
+        }
+    }
+
+    #[test]
+    fn finds_duplicate_blob_only_for_matching_active_single_part_file() {
+        let mut s = State::default();
+        let file = FileMeta {
+            id: "f1".into(),
+            par: String::new(),
+            n: "report.pdf".into(),
+            sz: 123,
+            mt: 100,
+            blob: "blob1".into(),
+            parts: 1,
+            rep: false,
+        };
+        let part = PartMeta {
+            blob: "blob1".into(),
+            i: 0,
+            sz: 123,
+            h: "abc123".into(),
+            salt: String::new(),
+        };
+        let rec = Record::File { file, part }.encode(None).unwrap();
+        s.apply(&msg(1, rec, Some((123, "report.pdf".into()))), None);
+
+        assert_eq!(
+            s.find_duplicate_blob(123, "abc123").as_deref(),
+            Some("blob1")
+        );
+        assert_eq!(s.find_duplicate_blob(124, "abc123"), None);
+        assert_eq!(s.find_duplicate_blob(123, "other"), None);
+        assert_eq!(s.find_duplicate_blob(123, ""), None);
+
+        let trash = Record::Ops {
+            at: 200,
+            ops: vec![Op::Trash {
+                ids: vec!["f1".into()],
+                on: true,
+            }],
+        }
+        .encode(None)
+        .unwrap();
+        s.apply(&msg(2, trash, None), None);
+        assert_eq!(s.find_duplicate_blob(123, "abc123"), None);
     }
 }

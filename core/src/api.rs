@@ -27,6 +27,7 @@ struct Settings {
     proxy: String,
     cache_limit_mb: u64,
     share_server: String,
+    skip_duplicates: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -243,6 +244,59 @@ fn category(name: &str) -> &'static str {
         | "epub" | "csv" => "documents",
         "zip" | "rar" | "7z" | "tar" | "gz" | "xz" | "bz2" => "archives",
         _ => "other",
+    }
+}
+
+/// Read-only listing of POSIX ustar `.tar` archive entries (never extracts).
+fn list_tar_entries(mut reader: impl std::io::Read, max_entries: usize) -> Result<Value> {
+    use std::io::Read;
+    let mut entries = Vec::new();
+    let mut header = [0u8; 512];
+    while entries.len() < max_entries {
+        let mut read = 0;
+        while read < 512 {
+            let n = reader.read(&mut header[read..])?;
+            if n == 0 {
+                return Ok(json!({"type": "archive", "entries": entries}));
+            }
+            read += n;
+        }
+        if header.iter().all(|&b| b == 0) {
+            break;
+        }
+        let name_end = header[..100].iter().position(|&b| b == 0).unwrap_or(100);
+        let name = String::from_utf8_lossy(&header[..name_end]).into_owned();
+        let size_str = std::str::from_utf8(&header[124..136])
+            .unwrap_or("")
+            .trim_matches(|c: char| c == '\0' || c.is_ascii_whitespace());
+        let size = u64::from_str_radix(size_str, 8).unwrap_or(0);
+        let typeflag = header[156];
+        let is_dir = typeflag == b'5' || name.ends_with('/');
+        if !name.is_empty() {
+            entries.push(json!({"name": name, "size": size, "dir": is_dir}));
+        }
+        let skip = size.div_ceil(512) * 512;
+        if skip > 0 {
+            let skipped = std::io::copy(&mut (&mut reader).take(skip), &mut std::io::sink())?;
+            if skipped < skip {
+                break;
+            }
+        }
+    }
+    Ok(json!({"type": "archive", "entries": entries}))
+}
+
+/// Remove `staging/<id>/` subdirectories not referenced by any queued/active upload.
+fn prune_unused_staging(account_dir: &Path, active_paths: &[PathBuf]) {
+    let staging_root = account_dir.join("staging");
+    let Ok(entries) = std::fs::read_dir(&staging_root) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() && !active_paths.iter().any(|p| p.starts_with(&path)) {
+            let _ = std::fs::remove_dir_all(&path);
+        }
     }
 }
 
@@ -1415,6 +1469,17 @@ impl App {
                     };
                     return extract_text(&path, &node.name);
                 }
+                if ext == "tar" {
+                    if node.size > 100 * 1024 * 1024 {
+                        return Ok(json!({"type": "unsupported", "reason": "too_large"}));
+                    }
+                    let path = if offline.exists() {
+                        offline
+                    } else {
+                        self.cached_copy(&account, &drive, &node, "cache").await?
+                    };
+                    return list_tar_entries(std::fs::File::open(path)?, 2000);
+                }
                 const TEXT: &[&str] = &[
                     "txt", "md", "json", "csv", "log", "xml", "yaml", "yml", "toml", "ini", "rs",
                     "dart", "js", "ts", "py", "java", "kt", "c", "h", "cpp", "go", "rb", "php",
@@ -1439,9 +1504,9 @@ impl App {
             }
             "cache.clear" => {
                 let account = self.account(p)?;
-                for kind in ["cache", "staging"] {
-                    let _ = std::fs::remove_dir_all(account.dir.join(kind));
-                }
+                let _ = std::fs::remove_dir_all(account.dir.join("cache"));
+                let active = self.queue.active_upload_paths().unwrap_or_default();
+                prune_unused_staging(&account.dir, &active);
                 Ok(Value::Null)
             }
             "health" => {
@@ -1661,5 +1726,58 @@ pub fn envelope(result: Result<Value>) -> Value {
             };
             json!({"error": {"code": e.code(), "message": e.to_string(), "retryAfter": retry}})
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn make_tar_header(name: &str, size: u64, typeflag: u8) -> [u8; 512] {
+        let mut h = [0u8; 512];
+        h[..name.len()].copy_from_slice(name.as_bytes());
+        let sz = format!("{size:011o}\0");
+        h[124..136].copy_from_slice(sz.as_bytes());
+        h[156] = typeflag;
+        h
+    }
+
+    #[test]
+    fn lists_tar_entries_without_extracting() {
+        let mut archive = Vec::new();
+        archive.extend_from_slice(&make_tar_header("docs/", 0, b'5'));
+        archive.extend_from_slice(&make_tar_header("docs/hello.txt", 5, b'0'));
+        let mut data = [0u8; 512];
+        data[..5].copy_from_slice(b"hello");
+        archive.extend_from_slice(&data);
+        archive.extend_from_slice(&[0u8; 1024]); // EOF blocks
+
+        let result = list_tar_entries(std::io::Cursor::new(archive), 100).unwrap();
+        assert_eq!(result["type"], "archive");
+        let entries = result["entries"].as_array().unwrap();
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0]["name"], "docs/");
+        assert_eq!(entries[0]["dir"], true);
+        assert_eq!(entries[1]["name"], "docs/hello.txt");
+        assert_eq!(entries[1]["size"], 5);
+        assert_eq!(entries[1]["dir"], false);
+    }
+
+    #[test]
+    fn prune_unused_staging_keeps_active_and_removes_stale() {
+        let root = std::env::temp_dir().join(format!("cirro-prune-{}", crypto::random_id()));
+        let active_dir = root.join("staging").join("active");
+        let stale_dir = root.join("staging").join("stale");
+        std::fs::create_dir_all(&active_dir).unwrap();
+        std::fs::create_dir_all(&stale_dir).unwrap();
+        let active_file = active_dir.join("file.bin");
+        std::fs::write(&active_file, b"keep").unwrap();
+        std::fs::write(stale_dir.join("old.bin"), b"drop").unwrap();
+
+        prune_unused_staging(&root, std::slice::from_ref(&active_file));
+        assert!(active_file.exists());
+        assert!(!stale_dir.exists());
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
