@@ -6,7 +6,7 @@
 
 | Check | Result |
 | --- | --- |
-| `cargo test --release --lib` | 18+ unit tests pass (crypto, names, Telegram retry/MIME, key rotation, update checker, duplicate lookup, TAR listing) |
+| `cargo test --release --lib` | 24 unit tests pass (crypto, names, Telegram retry/MIME, key rotation, update checker, duplicate lookup, TAR listing, IndexSnapshot, intra-part resume state) |
 | `cargo test --release` (`tests/e2e.rs`) | 14 behaviour tests pass |
 | `cargo clippy --all-targets -- -D warnings`, `cargo fmt --check` | clean |
 | Web `typecheck`, `lint`, `npm test` (9/9), `npm run build` | pass (builds cleanly without `DATABASE_URL`) |
@@ -33,6 +33,9 @@
 - **Automatic duplicate skip on upload** (`State::find_duplicate_blob` + `sha256_file_hex` in `enqueue_upload` + `skipDuplicates` toggle in Settings UI)
 - **Read-only `.tar` archive listing** (`preview`)
 - **Post-delete re-sync** narrowing the concurrent delete+copy race
+- **Encrypted-at-rest local `IndexSnapshot`** (`Drive::open` / `Drive::sync` in SQLite `snap` table)
+- **Android `dataSync` foreground `TransferService`** wired to `AppState._deviceTick` via `MethodChannel`
+- **Persisted intra-part resume state** (`part_file_id`, `part_salt`, `part_done_chunks`) on `Upload`
 
 ## Not built
 
