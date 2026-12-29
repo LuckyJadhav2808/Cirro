@@ -1,7 +1,11 @@
+import 'dart:io';
+
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../core/core.dart';
 import '../l10n.dart';
+import '../state.dart';
 
 extension Tr on BuildContext {
   String tr(String key) =>
@@ -207,4 +211,65 @@ class Panel extends StatelessWidget {
       ),
     ),
   );
+}
+
+/// Check GitHub Releases for a newer version without requiring sign-in.
+Future<void> checkForAppUpdate(BuildContext context, AppState state) async {
+  await guard(context, () async {
+    final result = await state.core.call('app.checkUpdate', {
+      'version': '1.0.0',
+      'platform': Platform.operatingSystem,
+    }) as Json;
+    if (!context.mounted) return;
+    if (result['updateAvailable'] != true) {
+      final reason = result['reason'] as String?;
+      final key = reason == 'no_releases' || reason == 'no_stable_release'
+          ? 'noReleases'
+          : 'upToDate';
+      toast(context, context.tr(key));
+      return;
+    }
+    final latest = result['latestVersion'] as String? ?? '';
+    final url =
+        (result['downloadUrl'] ?? result['releaseUrl']) as String? ?? '';
+    final sha = result['sha256'] as String?;
+    final notes = result['notes'] as String?;
+    await showDialog<void>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text('${context.tr('updateAvailable')}: $latest'),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              if (notes != null && notes.isNotEmpty) ...[
+                Text(notes),
+                const SizedBox(height: 12),
+              ],
+              if (url.isNotEmpty) SelectableText(url),
+              if (sha != null) ...[
+                const SizedBox(height: 8),
+                SelectableText(
+                  'SHA-256: $sha',
+                  style: const TextStyle(fontFamily: 'monospace', fontSize: 12),
+                ),
+              ],
+            ],
+          ),
+        ),
+        actions: [
+          if (url.isNotEmpty)
+            TextButton(
+              onPressed: () => Clipboard.setData(ClipboardData(text: url)),
+              child: Text(context.tr('copyKey')),
+            ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context),
+            child: Text(context.tr('ok')),
+          ),
+        ],
+      ),
+    );
+  });
 }

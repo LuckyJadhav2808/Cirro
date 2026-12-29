@@ -337,6 +337,13 @@ class _SignInState extends State<SignIn> {
                 ),
               ),
             const SizedBox(height: 32),
+            if (!widget.adding)
+              TextButton.icon(
+                onPressed: () => checkForAppUpdate(context, widget.state),
+                icon: const Icon(Icons.system_update_outlined, size: 18),
+                label: Text(context.tr('checkUpdates')),
+              ),
+            const SizedBox(height: 8),
             Text(
               context.tr('unofficial'),
               textAlign: TextAlign.center,
