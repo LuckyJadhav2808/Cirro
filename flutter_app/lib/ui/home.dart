@@ -107,14 +107,14 @@ class _ThumbTileState extends State<_ThumbTile> {
       return Icon(iconFor(widget.item), size: 48);
     }
     return ClipRRect(
-      borderRadius: BorderRadius.circular(8),
+      borderRadius: BorderRadius.circular(10),
       child: Image.memory(
         data,
-        width: 72,
-        height: 72,
+        width: double.infinity,
+        height: double.infinity,
         fit: BoxFit.cover,
         gaplessPlayback: true,
-        errorBuilder: (_, _, _) => Icon(iconFor(widget.item), size: 48),
+        errorBuilder: (_, _, _) => Icon(iconFor(widget.item), size: 44),
       ),
     );
   }
@@ -579,8 +579,10 @@ class _HomeState extends State<Home> {
         ? GridView.builder(
             padding: const EdgeInsets.fromLTRB(12, 8, 12, 96),
             gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
-              maxCrossAxisExtent: 160,
-              childAspectRatio: 0.95,
+              maxCrossAxisExtent: 172,
+              crossAxisSpacing: 8,
+              mainAxisSpacing: 8,
+              childAspectRatio: 0.92,
             ),
             itemCount: state.items.length,
             itemBuilder: (_, i) => _item(state.items[i]),

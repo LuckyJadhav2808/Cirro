@@ -18,14 +18,91 @@ void main() {
   runApp(const Bootstrap());
 }
 
-ThemeData theme(Brightness brightness, [String? fontFamily]) => ThemeData(
-  fontFamily: fontFamily,
-  colorScheme: ColorScheme.fromSeed(
-    seedColor: const Color(0xFF2F6F6A),
+ThemeData theme(Brightness brightness, [String? fontFamily]) {
+  final isDark = brightness == Brightness.dark;
+  final surface = isDark ? const Color(0xFF020617) : const Color(0xFFF8FAFC);
+  final card = isDark ? const Color(0xFF0F172A) : const Color(0xFFFFFFFF);
+  final border = isDark ? const Color(0xFF1E293B) : const Color(0xFFE2E8F0);
+  final primary = isDark ? const Color(0xFF3B82F6) : const Color(0xFF2563EB);
+  final scheme = ColorScheme.fromSeed(
+    seedColor: const Color(0xFF2563EB),
     brightness: brightness,
-  ),
-  listTileTheme: const ListTileThemeData(shape: StadiumBorder()),
-);
+  ).copyWith(
+    primary: primary,
+    surface: surface,
+    surfaceContainerLowest: card,
+    surfaceContainerLow: isDark ? const Color(0xFF0B1120) : const Color(0xFFF1F5F9),
+    outlineVariant: border,
+  );
+  return ThemeData(
+    useMaterial3: true,
+    fontFamily: fontFamily,
+    colorScheme: scheme,
+    scaffoldBackgroundColor: surface,
+    appBarTheme: AppBarTheme(
+      backgroundColor: surface,
+      surfaceTintColor: Colors.transparent,
+      elevation: 0,
+      scrolledUnderElevation: 0,
+    ),
+    cardTheme: CardThemeData(
+      color: card,
+      elevation: 0,
+      surfaceTintColor: Colors.transparent,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(14),
+        side: BorderSide(color: border),
+      ),
+    ),
+    dialogTheme: DialogThemeData(
+      backgroundColor: card,
+      surfaceTintColor: Colors.transparent,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(16),
+        side: BorderSide(color: border),
+      ),
+    ),
+    dividerTheme: DividerThemeData(color: border, thickness: 1, space: 1),
+    inputDecorationTheme: InputDecorationTheme(
+      filled: true,
+      fillColor: card,
+      contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+      border: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(10),
+        borderSide: BorderSide(color: border),
+      ),
+      enabledBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(10),
+        borderSide: BorderSide(color: border),
+      ),
+      focusedBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(10),
+        borderSide: BorderSide(color: primary, width: 1.5),
+      ),
+    ),
+    filledButtonTheme: FilledButtonThemeData(
+      style: FilledButton.styleFrom(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+      ),
+    ),
+    outlinedButtonTheme: OutlinedButtonThemeData(
+      style: OutlinedButton.styleFrom(
+        side: BorderSide(color: border),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+      ),
+    ),
+    listTileTheme: ListTileThemeData(
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+      contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 2),
+    ),
+    snackBarTheme: SnackBarThemeData(
+      behavior: SnackBarBehavior.floating,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+    ),
+  );
+}
 
 class StowageApp extends StatelessWidget {
   const StowageApp({
