@@ -125,6 +125,14 @@ jobs:
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
+      - name: Verify Telegram API secrets are set
+        shell: bash
+        run: |
+          if [[ -z "${TG_API_ID:-}" || -z "${TG_API_HASH:-}" ]]; then
+            echo "::warning::TG_API_ID / TG_API_HASH GitHub Secrets are not set — this build will only support Demo mode."
+          else
+            echo "TG_API_ID and TG_API_HASH are configured (will be baked into binary)."
+          fi
       - if: matrix.target == 'linux'
         run: sudo apt-get update && sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev libsecret-1-dev libmpv-dev
       - if: matrix.target != 'windows'
@@ -167,6 +175,14 @@ jobs:
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
+      - name: Verify Telegram API secrets are set
+        shell: bash
+        run: |
+          if [[ -z "${TG_API_ID:-}" || -z "${TG_API_HASH:-}" ]]; then
+            echo "::warning::TG_API_ID / TG_API_HASH GitHub Secrets are not set — this build will only support Demo mode."
+          else
+            echo "TG_API_ID and TG_API_HASH are configured (will be baked into binary)."
+          fi
       - run: ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME" bash scripts/build-core.sh android
       - run: flutter build apk --release
         working-directory: flutter_app

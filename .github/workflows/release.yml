@@ -31,6 +31,13 @@ jobs:
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
+      - name: Require Telegram API secrets for release
+        shell: bash
+        run: |
+          if [[ -z "${TG_API_ID:-}" || -z "${TG_API_HASH:-}" ]]; then
+            echo "::error::TG_API_ID and TG_API_HASH GitHub Secrets must be set for release builds." >&2
+            exit 1
+          fi
       - if: matrix.target == 'linux'
         run: sudo apt-get update && sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev libsecret-1-dev libmpv-dev
       - if: matrix.target != 'windows'
@@ -79,6 +86,13 @@ jobs:
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
+      - name: Require Telegram API secrets for release
+        shell: bash
+        run: |
+          if [[ -z "${TG_API_ID:-}" || -z "${TG_API_HASH:-}" ]]; then
+            echo "::error::TG_API_ID and TG_API_HASH GitHub Secrets must be set for release builds." >&2
+            exit 1
+          fi
       - run: ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME" bash scripts/build-core.sh android
       - run: flutter build apk --release
         working-directory: flutter_app

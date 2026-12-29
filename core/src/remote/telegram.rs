@@ -80,10 +80,14 @@ async fn upload_chunk_with_retry(
 pub fn api_credentials() -> Result<(i32, String)> {
     let id = std::env::var("TG_API_ID")
         .ok()
-        .or(option_env!("TG_API_ID").map(Into::into));
+        .or_else(|| option_env!("TG_API_ID").map(Into::into))
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty());
     let hash = std::env::var("TG_API_HASH")
         .ok()
-        .or(option_env!("TG_API_HASH").map(Into::into));
+        .or_else(|| option_env!("TG_API_HASH").map(Into::into))
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty());
     match (id.and_then(|v| v.parse().ok()), hash) {
         (Some(id), Some(hash)) => Ok((id, hash)),
         _ => Err(Error::Invalid(
