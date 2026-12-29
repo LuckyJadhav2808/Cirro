@@ -137,6 +137,12 @@ class _HomeState extends State<Home> {
   AppState get state => widget.state;
 
   @override
+  void initState() {
+    super.initState();
+    scheduleStartupUpdateCheck(context, state);
+  }
+
+  @override
   void dispose() {
     search.dispose();
     searchFocus.dispose();

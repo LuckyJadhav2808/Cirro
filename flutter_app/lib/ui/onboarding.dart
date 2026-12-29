@@ -36,6 +36,7 @@ class _SignInState extends State<SignIn> {
   void initState() {
     super.initState();
     _restorePending();
+    if (!widget.adding) scheduleStartupUpdateCheck(context, widget.state);
   }
 
   Future<void> _restorePending() async {

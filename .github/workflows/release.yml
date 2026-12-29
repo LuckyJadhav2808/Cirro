@@ -43,8 +43,11 @@ jobs:
       - if: matrix.target == 'windows'
         shell: pwsh
         run: ./scripts/build-core.ps1 -Mode desktop
-      - run: flutter build ${{ matrix.target }} --release
-        working-directory: flutter_app
+      - name: Build desktop release
+        shell: bash
+        run: |
+          VER="${GITHUB_REF_NAME#v}"
+          cd flutter_app && flutter build ${{ matrix.target }} --release --dart-define=APP_VERSION="$VER"
       - name: Bundle & archive
         shell: bash
         run: |
@@ -92,8 +95,11 @@ jobs:
             exit 1
           fi
       - run: ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME" bash scripts/build-core.sh android
-      - run: flutter build apk --release
-        working-directory: flutter_app
+      - name: Build Android release APK
+        shell: bash
+        run: |
+          VER="${GITHUB_REF_NAME#v}"
+          cd flutter_app && flutter build apk --release --dart-define=APP_VERSION="$VER"
       - run: mkdir -p dist && cp flutter_app/build/app/outputs/flutter-apk/app-release.apk dist/cirro-${{ github.ref_name }}-android.apk
       - uses: actions/upload-artifact@v4
         with:
@@ -112,6 +118,6 @@ jobs:
         run: (cd artifacts && sha256sum * > SHA256SUMS.txt)
       - uses: softprops/action-gh-release@v2
         with:
-          draft: true
+          draft: false
           generate_release_notes: true
           files: artifacts/*

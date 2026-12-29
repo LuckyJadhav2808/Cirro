@@ -213,15 +213,37 @@ class Panel extends StatelessWidget {
   );
 }
 
+/// Injected at build time by CI (`--dart-define=APP_VERSION=...`).
+const appVersion = String.fromEnvironment('APP_VERSION', defaultValue: '1.0.0');
+
+bool _updateCheckedThisLaunch = false;
+
+/// Run a quiet, one-time startup update check using a [BuildContext] inside MaterialApp.
+void scheduleStartupUpdateCheck(BuildContext context, AppState state) {
+  if (_updateCheckedThisLaunch || !state.device) return;
+  _updateCheckedThisLaunch = true;
+  WidgetsBinding.instance.addPostFrameCallback((_) {
+    if (context.mounted) {
+      checkForAppUpdate(context, state, silent: true);
+    }
+  });
+}
+
 /// Check GitHub Releases for a newer version without requiring sign-in.
-Future<void> checkForAppUpdate(BuildContext context, AppState state) async {
-  await guard(context, () async {
+/// When [silent] is true, only prompts if a newer stable release exists.
+Future<void> checkForAppUpdate(
+  BuildContext context,
+  AppState state, {
+  bool silent = false,
+}) async {
+  Future<void> run() async {
     final result = await state.core.call('app.checkUpdate', {
-      'version': '1.0.0',
+      'version': appVersion,
       'platform': Platform.operatingSystem,
     }) as Json;
     if (!context.mounted) return;
     if (result['updateAvailable'] != true) {
+      if (silent) return;
       final reason = result['reason'] as String?;
       final key = reason == 'no_releases' || reason == 'no_stable_release'
           ? 'noReleases'
@@ -271,5 +293,15 @@ Future<void> checkForAppUpdate(BuildContext context, AppState state) async {
         ],
       ),
     );
-  });
+  }
+
+  if (silent) {
+    try {
+      await run();
+    } catch (_) {
+      // Quiet startup checks must never disturb or block app launch.
+    }
+  } else {
+    await guard(context, run);
+  }
 }
