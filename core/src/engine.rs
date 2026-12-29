@@ -90,6 +90,17 @@ impl Upload {
     }
 }
 
+fn remote_part_name(encrypted: bool, file_name: &str, part_index: u32, parts: u32) -> String {
+    if encrypted {
+        return "part.bin".into();
+    }
+    if parts <= 1 {
+        names::sanitize(file_name)
+    } else {
+        format!("{}.part{:03}", names::sanitize(file_name), part_index + 1)
+    }
+}
+
 pub fn mtime_of(meta: &std::fs::Metadata) -> i64 {
     meta.modified()
         .ok()
@@ -629,7 +640,10 @@ impl Drive {
                 salt: salt.map(|s| crypto::hex(&s)).unwrap_or_default(),
             };
             let single = (parts == 1).then(|| file.clone());
-            let result = self.upload_part(part, single, stored, rx, hash_rx).await;
+            let remote_name = remote_part_name(self.key.is_some(), &file.n, i, parts);
+            let result = self
+                .upload_part(part, single, remote_name, stored, rx, hash_rx)
+                .await;
             let read = reader.await.map_err(|e| Error::Other(e.to_string()))?;
             // A read error explains the failed upload better than the upload does.
             read?;
@@ -655,6 +669,7 @@ impl Drive {
         &self,
         mut part: PartMeta,
         file: Option<FileMeta>,
+        remote_name: String,
         stored: u64,
         data: mpsc::Receiver<Vec<u8>>,
         hash: oneshot::Receiver<String>,
@@ -672,13 +687,12 @@ impl Drive {
             let _ = caption_tx.send(text.clone());
             Ok::<_, Error>(())
         };
-        // The file name must not reveal anything about the content.
         let send = self
             .remote
-            .upload(self.channel, caption_rx, "part.bin", stored, data);
+            .upload(self.channel, caption_rx, &remote_name, stored, data);
         let (caption, sent) = tokio::join!(caption, send);
         caption?;
-        self.record(sent?, text, Some((stored, "part.bin".into())))
+        self.record(sent?, text, Some((stored, remote_name)))
     }
 
     /// Decrypted bytes of one transfer chunk of a part.
@@ -991,5 +1005,20 @@ mod tests {
         assert!(unlock(&updated, &old_recovery).is_err());
         assert_eq!(unlock(&updated, "new password 456").unwrap(), master);
         assert_eq!(unlock(&updated, &new_recovery).unwrap(), master);
+    }
+
+    #[test]
+    fn remote_part_name_hides_encrypted_and_preserves_unencrypted_names() {
+        assert_eq!(remote_part_name(true, "secret.pdf", 0, 1), "part.bin");
+        assert_eq!(remote_part_name(true, "movie.mp4", 2, 5), "part.bin");
+        assert_eq!(remote_part_name(false, "report.pdf", 0, 1), "report.pdf");
+        assert_eq!(
+            remote_part_name(false, "movie.mp4", 0, 3),
+            "movie.mp4.part001"
+        );
+        assert_eq!(
+            remote_part_name(false, "movie.mp4", 2, 3),
+            "movie.mp4.part003"
+        );
     }
 }

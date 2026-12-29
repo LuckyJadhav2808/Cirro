@@ -21,6 +21,42 @@ const BIG_FILE: u64 = 10 * 1024 * 1024;
 const MAX_CHUNK_RETRIES: u32 = 3;
 const MAX_CHUNK_RETRY_SECS: u64 = 60;
 
+fn mime_for(name: &str) -> &'static str {
+    let ext = name
+        .rsplit('.')
+        .next()
+        .filter(|e| *e != name)
+        .map(str::to_ascii_lowercase);
+    match ext.as_deref() {
+        Some("pdf") => "application/pdf",
+        Some("txt" | "md" | "log" | "csv") => "text/plain",
+        Some("json") => "application/json",
+        Some("jpg" | "jpeg") => "image/jpeg",
+        Some("png") => "image/png",
+        Some("gif") => "image/gif",
+        Some("webp") => "image/webp",
+        Some("svg") => "image/svg+xml",
+        Some("mp4" | "m4v") => "video/mp4",
+        Some("mkv") => "video/x-matroska",
+        Some("mov") => "video/quicktime",
+        Some("webm") => "video/webm",
+        Some("mp3") => "audio/mpeg",
+        Some("m4a") => "audio/mp4",
+        Some("flac") => "audio/flac",
+        Some("wav") => "audio/wav",
+        Some("ogg" | "opus") => "audio/ogg",
+        Some("zip") => "application/zip",
+        Some("doc") => "application/msword",
+        Some("docx") => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        Some("xls") => "application/vnd.ms-excel",
+        Some("xlsx") => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        Some("ppt") => "application/vnd.ms-powerpoint",
+        Some("pptx") => "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        Some("epub") => "application/epub+zip",
+        _ => "application/octet-stream",
+    }
+}
+
 fn chunk_retry_delay(err: &Error, attempt: u32) -> Option<Duration> {
     if attempt >= MAX_CHUNK_RETRIES {
         return None;
@@ -735,7 +771,7 @@ impl Remote for TelegramRemote {
             spoiler: false,
             file,
             thumb: None,
-            mime_type: "application/octet-stream".into(),
+            mime_type: mime_for(name).into(),
             attributes: vec![
                 tl::types::DocumentAttributeFilename {
                     file_name: name.into(),
@@ -899,5 +935,14 @@ mod tests {
     fn does_not_retry_non_transient_errors() {
         assert_eq!(chunk_retry_delay(&Error::SignedOut, 0), None);
         assert_eq!(chunk_retry_delay(&Error::Invalid("bad".into()), 0), None);
+    }
+
+    #[test]
+    fn detects_common_mime_types_and_defaults_to_octet_stream() {
+        assert_eq!(mime_for("report.PDF"), "application/pdf");
+        assert_eq!(mime_for("photo.jpg"), "image/jpeg");
+        assert_eq!(mime_for("clip.mp4"), "video/mp4");
+        assert_eq!(mime_for("part.bin"), "application/octet-stream");
+        assert_eq!(mime_for("README"), "application/octet-stream");
     }
 }

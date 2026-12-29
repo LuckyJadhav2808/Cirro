@@ -56,8 +56,11 @@ Rules when folding:
 
 ## Data
 
-A part holds up to 67,092,480 plaintext bytes (1024 segments) and is uploaded as
-a document named `part.bin`. Unencrypted parts are the raw bytes. Empty files
+A part holds up to 67,092,480 plaintext bytes (1024 segments). On encrypted
+drives it is always uploaded as `part.bin` (`application/octet-stream`) so
+neither file names nor types leak to Telegram. On unencrypted drives a
+single-part file keeps its original sanitized name and MIME type, and a
+multi-part file is named `<name>.part001`, `<name>.part002`, etc. Empty files
 have `parts: 0` and no data message.
 
 Encrypted parts are a sequence of segments: 65,520 plaintext bytes → 65,536
