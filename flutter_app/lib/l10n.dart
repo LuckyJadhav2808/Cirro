@@ -44,6 +44,11 @@ const strings = <String, List<String>>{
     'Actualización disponible',
     'Mise à jour disponible',
   ],
+  'skipDuplicates': [
+    'Skip duplicate files on upload',
+    'Omitir archivos duplicados al subir',
+    'Ignorer les doublons à l’envoi',
+  ],
   'unofficial': [
     'An unofficial app that uses the Telegram API. Not made or endorsed by Telegram.',
     'Aplicación no oficial que usa la API de Telegram. No creada ni respaldada por Telegram.',

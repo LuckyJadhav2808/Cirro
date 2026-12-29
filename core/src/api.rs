@@ -286,6 +286,23 @@ fn list_tar_entries(mut reader: impl std::io::Read, max_entries: usize) -> Resul
     Ok(json!({"type": "archive", "entries": entries}))
 }
 
+/// Stream a file's SHA-256 hex digest in constant memory.
+fn sha256_file_hex(path: &Path) -> Result<String> {
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+    let mut file = std::fs::File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Ok(crypto::hex(&hasher.finalize()))
+}
+
 /// Remove `staging/<id>/` subdirectories not referenced by any queued/active upload.
 fn prune_unused_staging(account_dir: &Path, active_paths: &[PathBuf]) {
     let staging_root = account_dir.join("staging");
@@ -579,7 +596,8 @@ impl App {
             .map(|p| (p.clone(), parent.to_string()))
             .collect();
         let mut jobs = Vec::new();
-        let (mut skipped, mut unreadable) = (0, 0);
+        let (mut skipped, mut unreadable, mut duplicates) = (0, 0, 0);
+        let skip_duplicates = self.settings.lock().expect("settings lock").skip_duplicates;
         while let Some((path, parent)) = stack.pop() {
             // Symlinks are not followed: they can loop or leave the chosen folder.
             let Ok(meta) = std::fs::symlink_metadata(&path) else {
@@ -634,12 +652,35 @@ impl App {
                 }
                 _ => {}
             }
+            if skip_duplicates
+                && !job.replace
+                && job.size > 0
+                && job.size <= drive.part_size
+                && let Ok(hash) = sha256_file_hex(&job.path)
+            {
+                let is_dup = drive
+                    .state
+                    .lock()
+                    .expect("state lock")
+                    .find_duplicate_blob(job.size, &hash)
+                    .is_some();
+                if is_dup {
+                    duplicates += 1;
+                    skipped += 1;
+                    continue;
+                }
+            }
             let size = job.size;
             jobs.push((Job::Upload(job), size));
         }
         let queued = jobs.len();
         self.queue.add(account, drive.channel, jobs)?;
-        Ok(json!({"queued": queued, "skipped": skipped, "unreadable": unreadable}))
+        Ok(json!({
+            "queued": queued,
+            "skipped": skipped,
+            "duplicates": duplicates,
+            "unreadable": unreadable
+        }))
     }
 
     /// Queue downloads of items, keeping folder structure under `dest`.
@@ -1779,5 +1820,17 @@ mod tests {
         assert!(!stale_dir.exists());
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn sha256_file_hex_matches_known_digest() {
+        let path = std::env::temp_dir().join(format!("cirro-sha-{}", crypto::random_id()));
+        std::fs::write(&path, b"hello").unwrap();
+        let digest = sha256_file_hex(&path).unwrap();
+        assert_eq!(
+            digest,
+            "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
+        );
+        let _ = std::fs::remove_file(&path);
     }
 }

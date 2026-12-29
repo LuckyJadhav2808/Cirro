@@ -299,6 +299,16 @@ class _SettingsState extends State<Settings> {
               }
             },
           ),
+          SwitchListTile(
+            title: Text(context.tr('skipDuplicates')),
+            value: values['skipDuplicates'] == true,
+            onChanged: (v) => guard(context, () async {
+              await state.core.call('settings.set', {
+                'settings': {'skipDuplicates': v},
+              });
+              await _load();
+            }),
+          ),
           _setting('downloadDir', 'downloadDir'),
           _setting('proxy', 'proxy'),
           _setting('shareServer', 'shareServer'),

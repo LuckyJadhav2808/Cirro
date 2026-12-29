@@ -30,7 +30,7 @@
 - **Playback position memory** (`flutter_app/lib/ui/preview.dart`)
 - **Chunk retry/backoff & streaming MD5** (`core/src/remote/telegram.rs`)
 - **Original filename & MIME type on unencrypted drives** (`part.bin` preserved on encrypted drives)
-- **Duplicate-content blob lookup helper** (`State::find_duplicate_blob`) + `skipDuplicates` setting
+- **Automatic duplicate skip on upload** (`State::find_duplicate_blob` + `sha256_file_hex` in `enqueue_upload` + `skipDuplicates` toggle in Settings UI)
 - **Read-only `.tar` archive listing** (`preview`)
 - **Post-delete re-sync** narrowing the concurrent delete+copy race
 
