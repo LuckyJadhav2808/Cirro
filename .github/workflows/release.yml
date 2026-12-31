@@ -60,8 +60,14 @@ jobs:
               tar -czf dist/cirro-${{ github.ref_name }}-linux-x64.tar.gz -C flutter_app/build/linux/x64/release/bundle .
               ;;
             windows)
+              VER="${GITHUB_REF_NAME#v}"
               cp core/target/release/stowage_core.dll flutter_app/build/windows/x64/runner/Release/
               (cd flutter_app/build/windows/x64/runner/Release && 7z a "$OLDPWD/dist/cirro-${{ github.ref_name }}-windows-x64.zip" *)
+              if command -v iscc >/dev/null 2>&1; then
+                iscc "/DAppVersion=$VER" scripts/windows/cirro.iss
+              elif [[ -x "/c/Program Files (x86)/Inno Setup 6/ISCC.exe" ]]; then
+                "/c/Program Files (x86)/Inno Setup 6/ISCC.exe" "/DAppVersion=$VER" scripts/windows/cirro.iss
+              fi
               ;;
             macos)
               app=$(ls -d flutter_app/build/macos/Build/Products/Release/*.app)
