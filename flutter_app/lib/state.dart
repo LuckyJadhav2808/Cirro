@@ -95,6 +95,17 @@ class AppState extends ChangeNotifier {
         ? wanted
         : drives.firstOrNull?['channel'] as int?;
     await refresh();
+    // On a new device, immediately sync the auto-selected drive so files
+    // uploaded from other devices appear right away instead of showing empty.
+    if (!offline && channel != null && drive?['locked'] == false) {
+      try {
+        await core.call('sync', target);
+        await refresh();
+        await checkExposure();
+      } on CoreException {
+        // Offline or rate-limited: keep showing the local cache.
+      }
+    }
   }
 
   /// The open drive's channel is public or has other members.
