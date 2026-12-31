@@ -397,12 +397,12 @@ impl TelegramRemote {
                 hash: 0,
             };
             use tl::enums::messages::Dialogs as D;
-            let (dialogs, messages, chats, done) =
+            let (dialogs, messages, chats, users, done) =
                 match self.client.invoke(&request).await.map_err(map_err)? {
-                    D::Dialogs(d) => (d.dialogs, d.messages, d.chats, true),
+                    D::Dialogs(d) => (d.dialogs, d.messages, d.chats, d.users, true),
                     D::Slice(d) => {
                         let done = d.dialogs.len() < 100;
-                        (d.dialogs, d.messages, d.chats, done)
+                        (d.dialogs, d.messages, d.chats, d.users, done)
                     }
                     D::NotModified(_) => break,
                 };
@@ -443,7 +443,19 @@ impl TelegramRemote {
                     ),
                     _ => None,
                 }),
-                _ => None,
+                tl::enums::Peer::Chat(p) => {
+                    Some(tl::types::InputPeerChat { chat_id: p.chat_id }.into())
+                }
+                tl::enums::Peer::User(p) => users.iter().find_map(|u| match u {
+                    tl::enums::User::User(u) if u.id == p.user_id => Some(
+                        tl::types::InputPeerUser {
+                            user_id: u.id,
+                            access_hash: u.access_hash.unwrap_or(0),
+                        }
+                        .into(),
+                    ),
+                    _ => None,
+                }),
             };
             let next_date = date.unwrap_or(offset_date);
             if done || (next_date == offset_date && last.top_message == offset_id) {
