@@ -451,6 +451,7 @@ impl App {
                 serde_json::from_slice(&crypto::open(&key, b"stowage/backups", &b).ok()?).ok()
             })
             .unwrap_or_default();
+        let (webdav, mut webdav_rx) = WebDavServer::start().await?;
         let app = Arc::new(App {
             root,
             key,
@@ -458,10 +459,39 @@ impl App {
             accounts,
             queue,
             media: MediaServer::start().await?,
-            webdav: WebDavServer::start().await?,
+            webdav,
             backups: Mutex::new(backups),
             undo: Default::default(),
             _lock: lock,
+        });
+        let app_for_dav = app.clone();
+        tokio::spawn(async move {
+            while let Some(up) = webdav_rx.recv().await {
+                let queued = async {
+                    let account = app_for_dav
+                        .accounts
+                        .lock()
+                        .expect("accounts lock")
+                        .get(&up.account)
+                        .cloned()
+                        .ok_or_else(|| Error::NotFound("account".into()))?;
+                    let drive = account.open_drive(up.channel, None)?;
+                    app_for_dav
+                        .enqueue_upload(
+                            &up.account,
+                            &drive,
+                            &up.parent,
+                            std::slice::from_ref(&up.path),
+                            "replace",
+                            &[],
+                        )
+                        .await
+                }
+                .await;
+                if queued.is_err() {
+                    let _ = std::fs::remove_dir_all(&up.staging_dir);
+                }
+            }
         });
         app.apply_settings();
         for dir in std::fs::read_dir(app.root.join("accounts"))?.flatten() {
@@ -1750,9 +1780,13 @@ impl App {
                 Ok(json!({ "restarting": true }))
             }
             "webdav.start" => {
-                let (_, drive) = self.drive(p)?;
-                let url = self.webdav.mount(drive);
-                Ok(json!({ "url": url, "readOnly": true }))
+                let (account, drive) = self.drive(p)?;
+                let url = self.webdav.mount(
+                    str_of(p, "account")?.to_string(),
+                    account.dir.join("staging"),
+                    drive,
+                );
+                Ok(json!({ "url": url, "readOnly": false }))
             }
             "webdav.stop" => {
                 let (_, drive) = self.drive(p)?;

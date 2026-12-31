@@ -1,54 +1,93 @@
-//! Read-only loopback WebDAV server so users can browse or mount a drive in
-//! Explorer, Finder, davfs2, or rclone without kernel drivers or extra servers.
+//! Loopback WebDAV server so users can browse or mount a drive in Explorer,
+//! Finder, davfs2, or rclone without kernel drivers or extra servers.
 //!
 //! Each mount uses an unguessable random token path and is revoked on lock or
 //! logout, matching the security model of `crate::media::MediaServer`.
+//! `DELETE` moves items to Trash so accidental deletes remain recoverable.
 use crate::engine::Drive;
 use crate::index::Node;
-use crate::{Result, crypto};
+use crate::{Result, crypto, names};
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::mpsc;
 
-type Mounts = Arc<Mutex<HashMap<String, Arc<Drive>>>>;
+const MAX_PUT_BYTES: u64 = 512 * 1024 * 1024;
+
+pub struct WebDavUpload {
+    pub account: String,
+    pub channel: i64,
+    pub parent: String,
+    pub path: PathBuf,
+    pub staging_dir: PathBuf,
+}
+
+#[derive(Clone)]
+struct Mount {
+    account: String,
+    staging_root: PathBuf,
+    drive: Arc<Drive>,
+}
+
+type Mounts = Arc<Mutex<HashMap<String, Mount>>>;
 
 pub struct WebDavServer {
     pub port: u16,
     mounts: Mounts,
+    uploads: mpsc::UnboundedSender<WebDavUpload>,
 }
 
 impl WebDavServer {
-    pub async fn start() -> Result<Self> {
+    pub async fn start() -> Result<(Self, mpsc::UnboundedReceiver<WebDavUpload>)> {
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let port = listener.local_addr()?.port();
         let mounts: Mounts = Default::default();
+        let (tx, rx) = mpsc::unbounded_channel();
         let shared = mounts.clone();
+        let upload_tx = tx.clone();
         tokio::spawn(async move {
             while let Ok((socket, _)) = listener.accept().await {
                 let mounts = shared.clone();
+                let upload_tx = upload_tx.clone();
                 tokio::spawn(async move {
-                    let _ = serve(socket, mounts).await;
+                    let _ = serve(socket, mounts, upload_tx).await;
                 });
             }
         });
-        Ok(Self { port, mounts })
+        Ok((
+            Self {
+                port,
+                mounts,
+                uploads: tx,
+            },
+            rx,
+        ))
     }
 
-    pub fn mount(&self, drive: Arc<Drive>) -> String {
+    pub fn mount(&self, account: String, staging_root: PathBuf, drive: Arc<Drive>) -> String {
         let token = crypto::hex(&crypto::random::<16>());
         let channel = drive.channel;
         let mut mounts = self.mounts.lock().expect("webdav lock");
         // Replace any existing mount for this drive so old tokens stop working.
-        mounts.retain(|_, d| d.channel != channel);
-        mounts.insert(token.clone(), drive);
+        mounts.retain(|_, m| m.drive.channel != channel);
+        mounts.insert(
+            token.clone(),
+            Mount {
+                account,
+                staging_root,
+                drive,
+            },
+        );
+        let _ = &self.uploads;
         format!("http://127.0.0.1:{}/{token}/", self.port)
     }
 
     pub fn unmount(&self, channel: Option<i64>) {
         let mut mounts = self.mounts.lock().expect("webdav lock");
         match channel {
-            Some(c) => mounts.retain(|_, d| d.channel != c),
+            Some(c) => mounts.retain(|_, m| m.drive.channel != c),
             None => mounts.clear(),
         }
     }
@@ -171,17 +210,35 @@ async fn write_simple(socket: &mut TcpStream, status: &str, body: &str, ct: &str
     Ok(())
 }
 
-async fn serve(mut socket: TcpStream, mounts: Mounts) -> Result<()> {
-    let mut head = Vec::new();
-    let mut buf = [0u8; 1024];
-    while !head.windows(4).any(|w| w == b"\r\n\r\n") {
+fn parse_content_length(headers: &str) -> Option<u64> {
+    headers.lines().find_map(|l| {
+        let (k, v) = l.split_once(':')?;
+        k.eq_ignore_ascii_case("content-length")
+            .then(|| v.trim().parse::<u64>().ok())
+            .flatten()
+    })
+}
+
+async fn serve(
+    mut socket: TcpStream,
+    mounts: Mounts,
+    uploads: mpsc::UnboundedSender<WebDavUpload>,
+) -> Result<()> {
+    let mut raw = Vec::new();
+    let mut buf = [0u8; 4096];
+    let header_end = loop {
+        if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+            break pos + 4;
+        }
         let n = socket.read(&mut buf).await?;
-        if n == 0 || head.len() > 16 * 1024 {
+        if n == 0 || raw.len() > 16 * 1024 {
             return Ok(());
         }
-        head.extend_from_slice(&buf[..n]);
-    }
-    let head = String::from_utf8_lossy(&head);
+        raw.extend_from_slice(&buf[..n]);
+    };
+    let head_bytes = &raw[..header_end];
+    let body_prefix = &raw[header_end..];
+    let head = String::from_utf8_lossy(head_bytes);
     let mut first = head.lines().next().unwrap_or("").split(' ');
     let (method, raw_path) = (first.next().unwrap_or(""), first.next().unwrap_or(""));
     let path_only = raw_path.split('?').next().unwrap_or("");
@@ -190,19 +247,134 @@ async fn serve(mut socket: TcpStream, mounts: Mounts) -> Result<()> {
         Some((t, rest)) => (t, rest),
         None => (trimmed, ""),
     };
-    let Some(drive) = mounts.lock().expect("webdav lock").get(token).cloned() else {
+    let Some(mount) = mounts.lock().expect("webdav lock").get(token).cloned() else {
         return write_simple(&mut socket, "404 Not Found", "", "text/plain").await;
     };
+    let drive = mount.drive;
     let Some(segments) = safe_segments(sub) else {
         return write_simple(&mut socket, "400 Bad Request", "", "text/plain").await;
     };
 
     match method {
         "OPTIONS" => {
-            let resp = "HTTP/1.1 200 OK\r\nDAV: 1\r\nAllow: OPTIONS, PROPFIND, GET, HEAD, MKCOL, DELETE\r\nMS-Author-Via: DAV\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+            let resp = "HTTP/1.1 200 OK\r\nDAV: 1\r\nAllow: OPTIONS, PROPFIND, GET, HEAD, MKCOL, DELETE, PUT\r\nMS-Author-Via: DAV\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
             socket.write_all(resp.as_bytes()).await?;
             socket.shutdown().await?;
             Ok(())
+        }
+        "PUT" => {
+            let Some((raw_name, parent_segs)) = segments.split_last() else {
+                return write_simple(
+                    &mut socket,
+                    "405 Method Not Allowed",
+                    "Cannot PUT on root",
+                    "text/plain",
+                )
+                .await;
+            };
+            let Some(len) = parse_content_length(&head) else {
+                return write_simple(
+                    &mut socket,
+                    "411 Length Required",
+                    "Content-Length required",
+                    "text/plain",
+                )
+                .await;
+            };
+            if len > MAX_PUT_BYTES {
+                return write_simple(
+                    &mut socket,
+                    "413 Payload Too Large",
+                    "File exceeds WebDAV upload limit",
+                    "text/plain",
+                )
+                .await;
+            }
+            let parent_id = match resolve_node(&drive, parent_segs) {
+                Some(None) => String::new(),
+                Some(Some(p)) if p.dir => p.id,
+                _ => {
+                    return write_simple(
+                        &mut socket,
+                        "409 Conflict",
+                        "Parent missing",
+                        "text/plain",
+                    )
+                    .await;
+                }
+            };
+            let existing = resolve_node(&drive, &segments);
+            if matches!(existing, Some(Some(ref n)) if n.dir) {
+                return write_simple(
+                    &mut socket,
+                    "405 Method Not Allowed",
+                    "Destination is a folder",
+                    "text/plain",
+                )
+                .await;
+            }
+            let existed = matches!(existing, Some(Some(ref n)) if !n.dir);
+            let safe_name = names::sanitize(raw_name);
+            let staging_dir = mount
+                .staging_root
+                .join(format!("webdav-{}", crypto::random_id()));
+            std::fs::create_dir_all(&staging_dir)?;
+            let staged_path = staging_dir.join(&safe_name);
+            let written_res: Result<()> = async {
+                let mut file = tokio::fs::File::create(&staged_path).await?;
+                let mut written = 0u64;
+                if !body_prefix.is_empty() {
+                    let take = body_prefix.len().min(len as usize);
+                    file.write_all(&body_prefix[..take]).await?;
+                    written += take as u64;
+                }
+                while written < len {
+                    let want = ((len - written) as usize).min(buf.len());
+                    let n = socket.read(&mut buf[..want]).await?;
+                    if n == 0 {
+                        return Err(crate::Error::Network("WebDAV PUT ended early".into()));
+                    }
+                    file.write_all(&buf[..n]).await?;
+                    written += n as u64;
+                }
+                file.flush().await?;
+                Ok(())
+            }
+            .await;
+            if let Err(e) = written_res {
+                let _ = std::fs::remove_dir_all(&staging_dir);
+                return Err(e);
+            }
+            if uploads
+                .send(WebDavUpload {
+                    account: mount.account,
+                    channel: drive.channel,
+                    parent: parent_id,
+                    path: staged_path,
+                    staging_dir: staging_dir.clone(),
+                })
+                .is_err()
+            {
+                let _ = std::fs::remove_dir_all(&staging_dir);
+                return write_simple(
+                    &mut socket,
+                    "503 Service Unavailable",
+                    "Upload queue unavailable",
+                    "text/plain",
+                )
+                .await;
+            }
+            write_simple(
+                &mut socket,
+                if existed {
+                    "204 No Content"
+                } else {
+                    "201 Created"
+                },
+                "",
+                "text/plain",
+            )
+            .await
         }
         "MKCOL" => {
             let Some((name, parent_segs)) = segments.split_last() else {
@@ -400,5 +572,21 @@ mod tests {
         let (name, parent) = segs.split_last().unwrap();
         assert_eq!(name, "Reports");
         assert_eq!(parent, &["Work", "2026"]);
+    }
+
+    #[test]
+    fn parses_content_length_case_insensitively() {
+        assert_eq!(
+            parse_content_length("PUT /a HTTP/1.1\r\ncontent-length: 42\r\n\r\n"),
+            Some(42)
+        );
+        assert_eq!(
+            parse_content_length("PUT /a HTTP/1.1\r\nContent-Length: 0\r\n\r\n"),
+            Some(0)
+        );
+        assert_eq!(
+            parse_content_length("PUT /a HTTP/1.1\r\nHost: x\r\n\r\n"),
+            None
+        );
     }
 }
