@@ -70,6 +70,18 @@ const strings = <String, List<String>>{
     'Guardado abajo. Extrae sobre tu carpeta de Cirro para terminar.',
     'Enregistré ci-dessous. Extrayez sur votre dossier Cirro pour terminer.',
   ],
+  'exitTitle': [
+    'Transfers in progress',
+    'Transferencias en curso',
+    'Transferts en cours',
+  ],
+  'exitBody': [
+    'Closing Cirro now will pause your active transfers. They will resume automatically next time you open the app.',
+    'Cerrar Cirro ahora pausará tus transferencias activas. Se reanudarán automáticamente al abrir la app.',
+    'Fermer Cirro mettra en pause vos transferts actifs. Ils reprendront automatiquement à la prochaine ouverture.',
+  ],
+  'keepOpen': ['Keep open', 'Mantener abierta', 'Garder ouvert'],
+  'closeAnyway': ['Close anyway', 'Cerrar igualmente', 'Fermer quand même'],
   'skipDuplicates': [
     'Skip duplicate files on upload',
     'Omitir archivos duplicados al subir',

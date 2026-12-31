@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:ui' show AppExitResponse;
 
 import 'package:desktop_drop/desktop_drop.dart';
 import 'package:file_picker/file_picker.dart';
@@ -132,6 +133,7 @@ class Home extends StatefulWidget {
 class _HomeState extends State<Home> {
   final search = TextEditingController();
   final searchFocus = FocusNode();
+  AppLifecycleListener? _exitListener;
   bool dragging = false;
 
   AppState get state => widget.state;
@@ -140,10 +142,38 @@ class _HomeState extends State<Home> {
   void initState() {
     super.initState();
     scheduleStartupUpdateCheck(context, state);
+    if (Platform.isWindows || Platform.isLinux || Platform.isMacOS) {
+      _exitListener = AppLifecycleListener(
+        onExitRequested: () async {
+          if (state.activeTransfers == 0 || !mounted) {
+            return AppExitResponse.exit;
+          }
+          final close = await showDialog<bool>(
+            context: context,
+            builder: (context) => AlertDialog(
+              title: Text(context.tr('exitTitle')),
+              content: Text(context.tr('exitBody')),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(context, false),
+                  child: Text(context.tr('keepOpen')),
+                ),
+                FilledButton(
+                  onPressed: () => Navigator.pop(context, true),
+                  child: Text(context.tr('closeAnyway')),
+                ),
+              ],
+            ),
+          );
+          return close == true ? AppExitResponse.exit : AppExitResponse.cancel;
+        },
+      );
+    }
   }
 
   @override
   void dispose() {
+    _exitListener?.dispose();
     search.dispose();
     searchFocus.dispose();
     super.dispose();
