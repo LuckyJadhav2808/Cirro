@@ -82,6 +82,16 @@ const strings = <String, List<String>>{
   ],
   'keepOpen': ['Keep open', 'Mantener abierta', 'Garder ouvert'],
   'closeAnyway': ['Close anyway', 'Cerrar igualmente', 'Fermer quand même'],
+  'backupPhotos': [
+    'Back up photos & videos',
+    'Respaldar fotos y videos',
+    'Sauvegarder photos et vidéos',
+  ],
+  'backupPhotosHint': [
+    'Duplicates are skipped automatically when enabled below.',
+    'Los duplicados se omiten automáticamente si está activado abajo.',
+    'Les doublons sont ignorés automatiquement si activé ci-dessous.',
+  ],
   'skipDuplicates': [
     'Skip duplicate files on upload',
     'Omitir archivos duplicados al subir',

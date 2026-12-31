@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/services.dart';
+import 'package:image_picker/image_picker.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../platform.dart';
@@ -240,6 +241,19 @@ class _SettingsState extends State<Settings> {
               'health',
               Report(state: state, title: 'health', command: 'health'),
             ),
+            if (Platform.isAndroid)
+              ListTile(
+                leading: const Icon(Icons.photo_library_outlined),
+                title: Text(context.tr('backupPhotos')),
+                subtitle: Text(context.tr('backupPhotosHint')),
+                onTap: () => guard(context, () async {
+                  final picked = await ImagePicker().pickMultipleMedia();
+                  final paths = [for (final f in picked) f.path];
+                  if (paths.isEmpty) return;
+                  await state.upload(paths);
+                  if (context.mounted) toast(context, context.tr('ok'));
+                }),
+              ),
             if (!Platform.isAndroid)
               _page(Icons.backup_outlined, 'backup', Backups(state: state)),
             _page(
