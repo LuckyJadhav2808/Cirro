@@ -61,7 +61,7 @@ jobs:
               ;;
             windows)
               cp core/target/release/stowage_core.dll flutter_app/build/windows/x64/runner/Release/
-              7z a dist/cirro-${{ github.ref_name }}-windows-x64.zip ./flutter_app/build/windows/x64/runner/Release/*
+              (cd flutter_app/build/windows/x64/runner/Release && 7z a "$OLDPWD/dist/cirro-${{ github.ref_name }}-windows-x64.zip" *)
               ;;
             macos)
               app=$(ls -d flutter_app/build/macos/Build/Products/Release/*.app)

@@ -332,7 +332,12 @@ for ($i = 0; $i -lt 30; $i++) {{
 $tmp = Join-Path $env:TEMP ('cirro-update-' + [guid]::NewGuid().ToString('N'))
 try {{
     Expand-Archive -LiteralPath $zip -DestinationPath $tmp -Force
-    Copy-Item -Path (Join-Path $tmp '*') -Destination $dest -Recurse -Force
+    $src = $tmp
+    if (-not (Test-Path (Join-Path $tmp '{exe}'))) {{
+        $found = Get-ChildItem -LiteralPath $tmp -Recurse -Filter '{exe}' | Select-Object -First 1
+        if ($found) {{ $src = $found.DirectoryName }}
+    }}
+    Copy-Item -Path (Join-Path $src '*') -Destination $dest -Recurse -Force
     if (Test-Path $exe) {{
         Start-Process -FilePath $exe -WorkingDirectory $dest
     }}
@@ -588,6 +593,7 @@ mod tests {
         assert!(script.contains("C:\\Users\\o''brien\\Downloads\\cirro.zip"));
         assert!(script.contains("D:\\My Apps\\Cirro"));
         assert!(script.contains("Expand-Archive -LiteralPath $zip"));
+        assert!(script.contains("Get-ChildItem -LiteralPath $tmp -Recurse -Filter 'cirro.exe'"));
         assert!(script.contains("Get-Process -Name 'cirro'"));
         assert!(script.contains("Start-Process -FilePath $exe"));
     }
