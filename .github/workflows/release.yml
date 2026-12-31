@@ -64,9 +64,9 @@ jobs:
               cp core/target/release/stowage_core.dll flutter_app/build/windows/x64/runner/Release/
               (cd flutter_app/build/windows/x64/runner/Release && 7z a "$OLDPWD/dist/cirro-${{ github.ref_name }}-windows-x64.zip" *)
               if command -v iscc >/dev/null 2>&1; then
-                iscc "/DAppVersion=$VER" scripts/windows/cirro.iss
+                MSYS_NO_PATHCONV=1 iscc "/DAppVersion=$VER" scripts/windows/cirro.iss
               elif [[ -x "/c/Program Files (x86)/Inno Setup 6/ISCC.exe" ]]; then
-                "/c/Program Files (x86)/Inno Setup 6/ISCC.exe" "/DAppVersion=$VER" scripts/windows/cirro.iss
+                MSYS_NO_PATHCONV=1 "/c/Program Files (x86)/Inno Setup 6/ISCC.exe" "/DAppVersion=$VER" scripts/windows/cirro.iss
               fi
               ;;
             macos)
