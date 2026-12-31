@@ -1729,6 +1729,19 @@ impl App {
                 let info = crate::update::check_for_update(current, platform).await?;
                 Ok(serde_json::to_value(info)?)
             }
+            "app.downloadUpdate" => {
+                let url = str_of(p, "url")?;
+                let asset = str_of(p, "assetName")?;
+                let expected = p["sha256"].as_str().filter(|s| !s.is_empty());
+                let dest = self.download_dir();
+                let (path, sha256, verified) =
+                    crate::update::download_update(url, asset, expected, &dest).await?;
+                Ok(json!({
+                    "path": path.to_string_lossy(),
+                    "sha256": sha256,
+                    "verified": verified,
+                }))
+            }
             "webdav.start" => {
                 let (_, drive) = self.drive(p)?;
                 let url = self.webdav.mount(drive);

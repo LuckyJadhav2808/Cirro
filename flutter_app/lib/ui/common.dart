@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:open_filex/open_filex.dart';
 
 import '../core/core.dart';
 import '../l10n.dart';
@@ -252,45 +253,123 @@ Future<void> checkForAppUpdate(
       return;
     }
     final latest = result['latestVersion'] as String? ?? '';
+    final assetName = result['assetName'] as String?;
+    final downloadUrl = result['downloadUrl'] as String?;
     final url =
-        (result['downloadUrl'] ?? result['releaseUrl']) as String? ?? '';
+        (downloadUrl ?? result['releaseUrl']) as String? ?? '';
     final sha = result['sha256'] as String?;
     final notes = result['notes'] as String?;
+    var busy = false;
+    String? savedPath;
+    String? dlError;
     await showDialog<void>(
       context: context,
-      builder: (context) => AlertDialog(
-        title: Text('${context.tr('updateAvailable')}: $latest'),
-        content: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              if (notes != null && notes.isNotEmpty) ...[
-                Text(notes),
-                const SizedBox(height: 12),
+      barrierDismissible: false,
+      builder: (context) => StatefulBuilder(
+        builder: (context, set) => AlertDialog(
+          title: Text('${context.tr('updateAvailable')}: $latest'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if (notes != null && notes.isNotEmpty) ...[
+                  Text(notes),
+                  const SizedBox(height: 12),
+                ],
+                if (savedPath != null) ...[
+                  Text(
+                    context.tr('updateReady'),
+                    style: const TextStyle(fontWeight: FontWeight.w600),
+                  ),
+                  const SizedBox(height: 4),
+                  SelectableText(
+                    savedPath!,
+                    style: const TextStyle(fontFamily: 'monospace', fontSize: 12),
+                  ),
+                ] else if (url.isNotEmpty)
+                  SelectableText(url),
+                if (sha != null) ...[
+                  const SizedBox(height: 8),
+                  SelectableText(
+                    'SHA-256: $sha',
+                    style: const TextStyle(fontFamily: 'monospace', fontSize: 12),
+                  ),
+                ],
+                if (busy) ...[
+                  const SizedBox(height: 12),
+                  const LinearProgressIndicator(),
+                  const SizedBox(height: 6),
+                  Text(context.tr('downloadingUpdate')),
+                ],
+                if (dlError != null) ...[
+                  const SizedBox(height: 8),
+                  Text(
+                    dlError!,
+                    style: TextStyle(color: Theme.of(context).colorScheme.error),
+                  ),
+                ],
               ],
-              if (url.isNotEmpty) SelectableText(url),
-              if (sha != null) ...[
-                const SizedBox(height: 8),
-                SelectableText(
-                  'SHA-256: $sha',
-                  style: const TextStyle(fontFamily: 'monospace', fontSize: 12),
-                ),
-              ],
-            ],
-          ),
-        ),
-        actions: [
-          if (url.isNotEmpty)
-            TextButton(
-              onPressed: () => Clipboard.setData(ClipboardData(text: url)),
-              child: Text(context.tr('copyKey')),
             ),
-          FilledButton(
-            onPressed: () => Navigator.pop(context),
-            child: Text(context.tr('ok')),
           ),
-        ],
+          actions: [
+            if (savedPath == null && url.isNotEmpty)
+              TextButton(
+                onPressed: busy
+                    ? null
+                    : () => Clipboard.setData(ClipboardData(text: url)),
+                child: Text(context.tr('copyKey')),
+              ),
+            TextButton(
+              onPressed: busy ? null : () => Navigator.pop(context),
+              child: Text(context.tr('ok')),
+            ),
+            if (savedPath != null)
+              FilledButton(
+                onPressed: () {
+                  final path = savedPath!;
+                  Navigator.pop(context);
+                  OpenFilex.open(path);
+                },
+                child: Text(context.tr('installNow')),
+              )
+            else if (downloadUrl != null && assetName != null)
+              FilledButton(
+                onPressed: busy
+                    ? null
+                    : () async {
+                        set(() {
+                          busy = true;
+                          dlError = null;
+                        });
+                        try {
+                          final dl = await state.core.call(
+                            'app.downloadUpdate',
+                            {
+                              'url': downloadUrl,
+                              'assetName': assetName,
+                              if (sha != null) 'sha256': sha,
+                            },
+                          ) as Json;
+                          if (context.mounted) {
+                            set(() {
+                              busy = false;
+                              savedPath = dl['path'] as String?;
+                            });
+                          }
+                        } catch (e) {
+                          if (context.mounted) {
+                            set(() {
+                              busy = false;
+                              dlError = errorText(context, e);
+                            });
+                          }
+                        }
+                      },
+                child: Text(context.tr('downloadUpdate')),
+              ),
+          ],
+        ),
       ),
     );
   }

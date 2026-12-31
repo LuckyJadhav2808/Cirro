@@ -44,6 +44,22 @@ const strings = <String, List<String>>{
     'Actualización disponible',
     'Mise à jour disponible',
   ],
+  'downloadUpdate': [
+    'Download update',
+    'Descargar actualización',
+    'Télécharger la mise à jour',
+  ],
+  'downloadingUpdate': [
+    'Downloading & verifying…',
+    'Descargando y verificando…',
+    'Téléchargement et vérification…',
+  ],
+  'updateReady': [
+    'Update saved & ready to install',
+    'Actualización guardada y lista',
+    'Mise à jour enregistrée et prête',
+  ],
+  'installNow': ['Open & install', 'Abrir e instalar', 'Ouvrir et installer'],
   'skipDuplicates': [
     'Skip duplicate files on upload',
     'Omitir archivos duplicados al subir',

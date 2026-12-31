@@ -12,6 +12,8 @@ pub const REPO: &str = "LuckyJadhav2808/Cirro";
 const API_URL: &str = "https://api.github.com/repos/LuckyJadhav2808/Cirro/releases/latest";
 const ALLOWED_URL_PREFIX: &str = "https://github.com/LuckyJadhav2808/Cirro/releases/";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(600);
+const MAX_UPDATE_BYTES: u64 = 512 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Version {
@@ -192,6 +194,119 @@ pub fn evaluate_release(current: &str, platform: &str, release: &LatestRelease) 
     }
 }
 
+/// Parse a standard `sha256sum` text file and return the digest for `asset_name`.
+pub fn parse_sha256sums(content: &str, asset_name: &str) -> Option<String> {
+    for line in content.lines() {
+        let mut parts = line.split_whitespace();
+        let Some(hash) = parts.next() else { continue };
+        let Some(name) = parts.next() else { continue };
+        let clean = name.trim_start_matches('*');
+        if clean == asset_name {
+            return normalize_sha256(hash);
+        }
+    }
+    None
+}
+
+/// Download a verified release artifact into `dest_dir` atomically.
+///
+/// Refuses untrusted URLs, caps maximum size, computes SHA-256 while streaming,
+/// removes the `.part` file on any error or checksum mismatch, and renames into
+/// place only after verification succeeds.
+pub async fn download_update(
+    url: &str,
+    asset_name: &str,
+    expected_sha256: Option<&str>,
+    dest_dir: &std::path::Path,
+) -> Result<(std::path::PathBuf, String, bool)> {
+    use tokio::io::AsyncWriteExt;
+
+    if !is_allowed_release_url(url) {
+        return Err(Error::Invalid("untrusted update download URL".into()));
+    }
+    if let Some(exp) = expected_sha256
+        && normalize_sha256(exp).is_none()
+    {
+        return Err(Error::Invalid("invalid expected SHA-256 digest".into()));
+    }
+    let safe_name = crate::names::sanitize(asset_name);
+    if safe_name.is_empty() || safe_name == "." || safe_name == ".." {
+        return Err(Error::Invalid("invalid update asset name".into()));
+    }
+    std::fs::create_dir_all(dest_dir)?;
+    let final_path = dest_dir.join(&safe_name);
+    let part_path = dest_dir.join(format!("{safe_name}.part"));
+
+    let outcome: Result<(String, bool)> = async {
+        let client = reqwest::Client::builder()
+            .timeout(DOWNLOAD_TIMEOUT)
+            .https_only(true)
+            .user_agent("Cirro-Updater")
+            .build()
+            .map_err(|e| Error::Network(e.to_string()))?;
+
+        let mut response = client
+            .get(url)
+            .send()
+            .await
+            .map_err(|e| Error::Network(e.to_string()))?;
+        if !response.status().is_success() {
+            return Err(Error::Network(format!(
+                "download failed with status {}",
+                response.status()
+            )));
+        }
+        if let Some(len) = response.content_length()
+            && len > MAX_UPDATE_BYTES
+        {
+            return Err(Error::Invalid("update file exceeds size limit".into()));
+        }
+
+        let mut file = tokio::fs::File::create(&part_path).await?;
+        let mut hasher = Sha256::new();
+        let mut written = 0u64;
+        while let Some(chunk) = response
+            .chunk()
+            .await
+            .map_err(|e| Error::Network(e.to_string()))?
+        {
+            written += chunk.len() as u64;
+            if written > MAX_UPDATE_BYTES {
+                return Err(Error::Invalid("update file exceeds size limit".into()));
+            }
+            hasher.update(&chunk);
+            file.write_all(&chunk).await?;
+        }
+        file.flush().await?;
+        drop(file);
+
+        let actual = data_encoding::HEXLOWER.encode(&hasher.finalize());
+        let verified = if let Some(exp) = expected_sha256.and_then(normalize_sha256) {
+            if actual != exp {
+                return Err(Error::Corrupt(
+                    "Update checksum mismatch; download discarded".into(),
+                ));
+            }
+            true
+        } else {
+            false
+        };
+        Ok((actual, verified))
+    }
+    .await;
+
+    match outcome {
+        Ok((actual, verified)) => {
+            std::fs::rename(&part_path, &final_path)?;
+            Ok((final_path, actual, verified))
+        }
+        Err(e) => {
+            let _ = std::fs::remove_file(&part_path);
+            Err(e)
+        }
+    }
+}
+
 pub async fn check_for_update(current_version: &str, platform: &str) -> Result<UpdateInfo> {
     let client = reqwest::Client::builder()
         .timeout(REQUEST_TIMEOUT)
@@ -355,5 +470,33 @@ mod tests {
         assert!(verify_sha256(b"hello", &format!("sha256:{expected}")));
         assert!(!verify_sha256(b"hello!", expected));
         assert!(!verify_sha256(b"hello", "not-a-hash"));
+    }
+
+    #[test]
+    fn parses_sha256sums_file() {
+        let hash = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824";
+        let text = format!("{hash}  cirro-v1.0.2-android.apk\n0000  other.zip\n");
+        assert_eq!(
+            parse_sha256sums(&text, "cirro-v1.0.2-android.apk").as_deref(),
+            Some(hash)
+        );
+        assert_eq!(parse_sha256sums(&text, "missing.apk"), None);
+    }
+
+    #[tokio::test]
+    async fn download_update_rejects_untrusted_url_and_bad_digest() {
+        let dir = std::env::temp_dir().join(format!("cirro-upd-{}", crate::crypto::random_id()));
+        let bad_url = download_update("https://evil.example/app.apk", "app.apk", None, &dir).await;
+        assert!(bad_url.is_err());
+
+        let bad_sha = download_update(
+            "https://github.com/LuckyJadhav2808/Cirro/releases/download/v1.0.2/cirro.apk",
+            "cirro.apk",
+            Some("not-valid-hex"),
+            &dir,
+        )
+        .await;
+        assert!(bad_sha.is_err());
+        assert!(!dir.exists());
     }
 }
