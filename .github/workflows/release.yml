@@ -47,7 +47,9 @@ jobs:
         shell: bash
         run: |
           VER="${GITHUB_REF_NAME#v}"
-          cd flutter_app && flutter build ${{ matrix.target }} --release --dart-define=APP_VERSION="$VER"
+          if [[ -z "$VER" ]]; then echo "Missing release tag version" >&2; exit 1; fi
+          echo "Building desktop Cirro version: $VER"
+          cd flutter_app && flutter build ${{ matrix.target }} --release --build-name="$VER" --dart-define=APP_VERSION="$VER"
       - name: Bundle & archive
         shell: bash
         run: |
@@ -99,7 +101,9 @@ jobs:
         shell: bash
         run: |
           VER="${GITHUB_REF_NAME#v}"
-          cd flutter_app && flutter build apk --release --dart-define=APP_VERSION="$VER"
+          if [[ -z "$VER" ]]; then echo "Missing release tag version" >&2; exit 1; fi
+          echo "Building Android Cirro version: $VER"
+          cd flutter_app && flutter build apk --release --build-name="$VER" --dart-define=APP_VERSION="$VER"
       - run: mkdir -p dist && cp flutter_app/build/app/outputs/flutter-apk/app-release.apk dist/cirro-${{ github.ref_name }}-android.apk
       - uses: actions/upload-artifact@v4
         with:

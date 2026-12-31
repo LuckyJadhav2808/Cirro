@@ -307,6 +307,84 @@ pub async fn download_update(
     }
 }
 
+/// Build a PowerShell script that waits for `exe_name` to exit, extracts the
+/// verified `.zip` into `target_dir`, relaunches the app, and removes itself.
+pub fn windows_update_script(
+    zip_path: &std::path::Path,
+    target_dir: &std::path::Path,
+    exe_name: &str,
+) -> String {
+    let esc = |s: &str| s.replace('\'', "''");
+    let zip = esc(&zip_path.to_string_lossy());
+    let dest = esc(&target_dir.to_string_lossy());
+    let exe = esc(exe_name);
+    let stem = exe_name.strip_suffix(".exe").unwrap_or(exe_name);
+    let proc_name = esc(stem);
+    format!(
+        r#"$ErrorActionPreference = 'Stop'
+$zip = '{zip}'
+$dest = '{dest}'
+$exe = Join-Path $dest '{exe}'
+for ($i = 0; $i -lt 30; $i++) {{
+    if (-not (Get-Process -Name '{proc_name}' -ErrorAction SilentlyContinue)) {{ break }}
+    Start-Sleep -Milliseconds 500
+}}
+$tmp = Join-Path $env:TEMP ('cirro-update-' + [guid]::NewGuid().ToString('N'))
+try {{
+    Expand-Archive -LiteralPath $zip -DestinationPath $tmp -Force
+    Copy-Item -Path (Join-Path $tmp '*') -Destination $dest -Recurse -Force
+    if (Test-Path $exe) {{
+        Start-Process -FilePath $exe -WorkingDirectory $dest
+    }}
+}} finally {{
+    Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $MyInvocation.MyCommand.Path -Force -ErrorAction SilentlyContinue
+}}
+"#
+    )
+}
+
+/// Launch a detached PowerShell updater on Windows so the running `.exe` can exit
+/// and be replaced safely in its current directory (C:, D:, Desktop, etc.).
+pub fn spawn_windows_update(
+    zip_path: &std::path::Path,
+    target_dir: &std::path::Path,
+    exe_name: &str,
+) -> Result<()> {
+    if !zip_path.exists() {
+        return Err(Error::NotFound("downloaded update archive".into()));
+    }
+    if !target_dir.is_dir() {
+        return Err(Error::Invalid("invalid install directory".into()));
+    }
+    #[cfg(windows)]
+    {
+        let script = windows_update_script(zip_path, target_dir, exe_name);
+        let script_path =
+            std::env::temp_dir().join(format!("cirro-apply-{}.ps1", crate::crypto::random_id()));
+        std::fs::write(&script_path, script)?;
+        std::process::Command::new("powershell.exe")
+            .args([
+                "-NoProfile",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-WindowStyle",
+                "Hidden",
+                "-File",
+            ])
+            .arg(&script_path)
+            .spawn()?;
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (zip_path, target_dir, exe_name);
+        Err(Error::Invalid(
+            "In-place restart updater is only available on Windows".into(),
+        ))
+    }
+}
+
 pub async fn check_for_update(current_version: &str, platform: &str) -> Result<UpdateInfo> {
     let client = reqwest::Client::builder()
         .timeout(REQUEST_TIMEOUT)
@@ -498,5 +576,19 @@ mod tests {
         .await;
         assert!(bad_sha.is_err());
         assert!(!dir.exists());
+    }
+
+    #[test]
+    fn windows_update_script_escapes_paths_and_restarts_exe() {
+        let script = windows_update_script(
+            std::path::Path::new(r"C:\Users\o'brien\Downloads\cirro.zip"),
+            std::path::Path::new(r"D:\My Apps\Cirro"),
+            "cirro.exe",
+        );
+        assert!(script.contains("C:\\Users\\o''brien\\Downloads\\cirro.zip"));
+        assert!(script.contains("D:\\My Apps\\Cirro"));
+        assert!(script.contains("Expand-Archive -LiteralPath $zip"));
+        assert!(script.contains("Get-Process -Name 'cirro'"));
+        assert!(script.contains("Start-Process -FilePath $exe"));
     }
 }

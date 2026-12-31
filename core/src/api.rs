@@ -1742,6 +1742,13 @@ impl App {
                     "verified": verified,
                 }))
             }
+            "app.applyUpdate" => {
+                let zip = PathBuf::from(str_of(p, "path")?);
+                let target_dir = PathBuf::from(str_of(p, "targetDir")?);
+                let exe_name = p["exeName"].as_str().unwrap_or("cirro.exe");
+                crate::update::spawn_windows_update(&zip, &target_dir, exe_name)?;
+                Ok(json!({ "restarting": true }))
+            }
             "webdav.start" => {
                 let (_, drive) = self.drive(p)?;
                 let url = self.webdav.mount(drive);

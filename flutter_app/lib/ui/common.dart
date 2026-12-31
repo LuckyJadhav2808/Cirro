@@ -267,7 +267,9 @@ Future<void> checkForAppUpdate(
       barrierDismissible: false,
       builder: (context) => StatefulBuilder(
         builder: (context, set) => AlertDialog(
-          title: Text('${context.tr('updateAvailable')}: $latest'),
+          title: Text(
+            '${context.tr('updateAvailable')}: v$appVersion → $latest',
+          ),
           content: SingleChildScrollView(
             child: Column(
               mainAxisSize: MainAxisSize.min,
@@ -279,7 +281,9 @@ Future<void> checkForAppUpdate(
                 ],
                 if (savedPath != null) ...[
                   Text(
-                    context.tr('updateReady'),
+                    context.tr(
+                      Platform.isLinux ? 'extractHint' : 'updateReady',
+                    ),
                     style: const TextStyle(fontWeight: FontWeight.w600),
                   ),
                   const SizedBox(height: 4),
@@ -326,12 +330,40 @@ Future<void> checkForAppUpdate(
             ),
             if (savedPath != null)
               FilledButton(
-                onPressed: () {
+                onPressed: () async {
                   final path = savedPath!;
-                  Navigator.pop(context);
-                  OpenFilex.open(path);
+                  if (Platform.isWindows) {
+                    set(() {
+                      busy = true;
+                      dlError = null;
+                    });
+                    try {
+                      final exe = File(Platform.resolvedExecutable);
+                      final exeName = exe.uri.pathSegments.last;
+                      await state.core.call('app.applyUpdate', {
+                        'path': path,
+                        'targetDir': exe.parent.path,
+                        'exeName': exeName,
+                      });
+                      exit(0);
+                    } catch (e) {
+                      if (context.mounted) {
+                        set(() {
+                          busy = false;
+                          dlError = errorText(context, e);
+                        });
+                      }
+                    }
+                  } else {
+                    Navigator.pop(context);
+                    OpenFilex.open(path);
+                  }
                 },
-                child: Text(context.tr('installNow')),
+                child: Text(
+                  context.tr(
+                    Platform.isWindows ? 'installRestart' : 'installNow',
+                  ),
+                ),
               )
             else if (downloadUrl != null && assetName != null)
               FilledButton(

@@ -60,6 +60,16 @@ const strings = <String, List<String>>{
     'Mise à jour enregistrée et prête',
   ],
   'installNow': ['Open & install', 'Abrir e instalar', 'Ouvrir et installer'],
+  'installRestart': [
+    'Install & restart',
+    'Instalar y reiniciar',
+    'Installer et redémarrer',
+  ],
+  'extractHint': [
+    'Saved below. Extract over your Cirro folder to finish updating.',
+    'Guardado abajo. Extrae sobre tu carpeta de Cirro para terminar.',
+    'Enregistré ci-dessous. Extrayez sur votre dossier Cirro pour terminer.',
+  ],
   'skipDuplicates': [
     'Skip duplicate files on upload',
     'Omitir archivos duplicados al subir',
