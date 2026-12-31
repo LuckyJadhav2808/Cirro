@@ -199,10 +199,58 @@ async fn serve(mut socket: TcpStream, mounts: Mounts) -> Result<()> {
 
     match method {
         "OPTIONS" => {
-            let resp = "HTTP/1.1 200 OK\r\nDAV: 1\r\nAllow: OPTIONS, PROPFIND, GET, HEAD\r\nMS-Author-Via: DAV\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+            let resp = "HTTP/1.1 200 OK\r\nDAV: 1\r\nAllow: OPTIONS, PROPFIND, GET, HEAD, MKCOL, DELETE\r\nMS-Author-Via: DAV\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
             socket.write_all(resp.as_bytes()).await?;
             socket.shutdown().await?;
             Ok(())
+        }
+        "MKCOL" => {
+            let Some((name, parent_segs)) = segments.split_last() else {
+                return write_simple(
+                    &mut socket,
+                    "405 Method Not Allowed",
+                    "Root already exists",
+                    "text/plain",
+                )
+                .await;
+            };
+            let parent_id = match resolve_node(&drive, parent_segs) {
+                Some(None) => String::new(),
+                Some(Some(p)) if p.dir => p.id,
+                _ => {
+                    return write_simple(
+                        &mut socket,
+                        "409 Conflict",
+                        "Parent missing",
+                        "text/plain",
+                    )
+                    .await;
+                }
+            };
+            if resolve_node(&drive, &segments).is_some() {
+                return write_simple(
+                    &mut socket,
+                    "405 Method Not Allowed",
+                    "Exists",
+                    "text/plain",
+                )
+                .await;
+            }
+            drive.mkdir(&parent_id, name).await?;
+            write_simple(&mut socket, "201 Created", "", "text/plain").await
+        }
+        "DELETE" => {
+            let Some(Some(node)) = resolve_node(&drive, &segments) else {
+                return write_simple(&mut socket, "404 Not Found", "", "text/plain").await;
+            };
+            // Move to Trash instead of permanent delete so accidental Explorer deletes are recoverable.
+            drive
+                .apply(vec![crate::format::Op::Trash {
+                    ids: vec![node.id],
+                    on: true,
+                }])
+                .await?;
+            write_simple(&mut socket, "204 No Content", "", "text/plain").await
         }
         "PROPFIND" => {
             let depth = head
@@ -344,5 +392,13 @@ mod tests {
         assert!(xml.contains("<D:getcontentlength>42</D:getcontentlength>"));
         let esc = xml_escape("a<b&c>\"'");
         assert_eq!(esc, "a&lt;b&amp;c&gt;&quot;&apos;");
+    }
+
+    #[test]
+    fn split_last_separates_parent_and_leaf_safely() {
+        let segs = safe_segments("Work/2026/Reports").unwrap();
+        let (name, parent) = segs.split_last().unwrap();
+        assert_eq!(name, "Reports");
+        assert_eq!(parent, &["Work", "2026"]);
     }
 }
