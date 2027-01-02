@@ -39,10 +39,15 @@ final Map<String, Uint8List> _thumbCache = {};
 final Set<String> _thumbMisses = {};
 
 class _ThumbTile extends StatefulWidget {
-  const _ThumbTile({required this.state, required this.item});
+  const _ThumbTile({
+    required this.state,
+    required this.item,
+    this.compact = false,
+  });
 
   final AppState state;
   final Json item;
+  final bool compact;
 
   @override
   State<_ThumbTile> createState() => _ThumbTileState();
@@ -96,8 +101,8 @@ class _ThumbTileState extends State<_ThumbTile> {
         setState(() => bytes = decoded);
       }
     } catch (_) {
-      if (_thumbMisses.length > 200) _thumbMisses.clear();
-      _thumbMisses.add(key);
+      // Do not permanently blacklist transient network/flood errors;
+      // allow retrying on the next view or refresh.
     }
   }
 
@@ -105,6 +110,9 @@ class _ThumbTileState extends State<_ThumbTile> {
   Widget build(BuildContext context) {
     final data = bytes;
     final reduced = MediaQuery.disableAnimationsOf(context);
+    final box = widget.compact ? 38.0 : null;
+    final radius = widget.compact ? 8.0 : 10.0;
+    final placeholderSize = widget.compact ? 26.0 : 48.0;
     return AnimatedSwitcher(
       duration: reduced ? Duration.zero : const Duration(milliseconds: 200),
       switchInCurve: Curves.easeOut,
@@ -112,18 +120,19 @@ class _ThumbTileState extends State<_ThumbTile> {
           ? Icon(
               iconFor(widget.item),
               key: const ValueKey('placeholder'),
-              size: 48,
+              size: placeholderSize,
             )
           : ClipRRect(
               key: ValueKey(_cacheKey),
-              borderRadius: BorderRadius.circular(10),
+              borderRadius: BorderRadius.circular(radius),
               child: Image.memory(
                 data,
-                width: double.infinity,
-                height: double.infinity,
+                width: box ?? double.infinity,
+                height: box ?? double.infinity,
                 fit: BoxFit.cover,
                 gaplessPlayback: true,
-                errorBuilder: (_, _, _) => Icon(iconFor(widget.item), size: 44),
+                errorBuilder: (_, _, _) =>
+                    Icon(iconFor(widget.item), size: widget.compact ? 26 : 44),
               ),
             ),
     );
@@ -457,8 +466,8 @@ class _HomeState extends State<Home> {
             item['icon'] as String,
             style: TextStyle(fontSize: state.grid ? 40 : 24),
           )
-        : (state.grid && _isImageItem(item))
-            ? _ThumbTile(state: state, item: item)
+        : _isImageItem(item)
+            ? _ThumbTile(state: state, item: item, compact: !state.grid)
             : Icon(
                 iconFor(item),
                 size: state.grid ? 48 : 28,
@@ -555,7 +564,8 @@ class _HomeState extends State<Home> {
             selected: selected,
             selectedTileColor: Theme.of(context).colorScheme.secondaryContainer,
             leading: SizedBox(
-              width: 32,
+              width: 40,
+              height: 40,
               child: Center(
                 child: selected ? const Icon(Icons.check_circle) : icon,
               ),
