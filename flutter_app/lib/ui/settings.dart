@@ -65,9 +65,44 @@ class _SettingsState extends State<Settings> {
   Widget _page(IconData icon, String label, Widget page) => ListTile(
     leading: Icon(icon),
     title: Text(context.tr(label)),
+    trailing: const Icon(Icons.chevron_right_rounded, size: 20),
     onTap: () =>
         Navigator.push(context, MaterialPageRoute<void>(builder: (_) => page)),
   );
+
+  Widget _section(String titleKey, List<Widget> children) {
+    if (children.isEmpty) return const SizedBox.shrink();
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 18),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(4, 0, 4, 8),
+            child: Text(
+              context.tr(titleKey),
+              style: Theme.of(context).textTheme.labelLarge?.copyWith(
+                color: Theme.of(context).colorScheme.onSurfaceVariant,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ),
+          Card(
+            margin: EdgeInsets.zero,
+            clipBehavior: Clip.antiAlias,
+            child: Column(
+              children: [
+                for (var i = 0; i < children.length; i++) ...[
+                  if (i > 0) const Divider(indent: 16, endIndent: 16),
+                  children[i],
+                ],
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
 
   Future<void> _mountWebDav() async {
     await guard(context, () async {
@@ -221,182 +256,218 @@ class _SettingsState extends State<Settings> {
   @override
   Widget build(BuildContext context) {
     final ready = state.drive?['locked'] == false;
+    final muted = Theme.of(context).colorScheme.onSurfaceVariant;
     return Scaffold(
       appBar: AppBar(title: Text(context.tr('settings'))),
-      body: ListView(
-        children: [
-          if (ready) ...[
-            _page(
-              Icons.pie_chart_outline,
-              'storage',
-              Report(state: state, title: 'storage', command: 'storage'),
-            ),
-            _page(
-              Icons.history,
-              'activity',
-              Report(state: state, title: 'activity', command: 'activity'),
-            ),
-            _page(
-              Icons.health_and_safety_outlined,
-              'health',
-              Report(state: state, title: 'health', command: 'health'),
-            ),
-            if (Platform.isAndroid)
+      body: SafeArea(
+        child: ListView(
+          padding: const EdgeInsets.fromLTRB(16, 8, 16, 32),
+          children: [
+            if (ready)
+              _section('secDrive', [
+                _page(
+                  Icons.pie_chart_outline_rounded,
+                  'storage',
+                  Report(state: state, title: 'storage', command: 'storage'),
+                ),
+                _page(
+                  Icons.history_rounded,
+                  'activity',
+                  Report(state: state, title: 'activity', command: 'activity'),
+                ),
+                _page(
+                  Icons.health_and_safety_outlined,
+                  'health',
+                  Report(state: state, title: 'health', command: 'health'),
+                ),
+                if (Platform.isAndroid)
+                  ListTile(
+                    leading: const Icon(Icons.photo_library_outlined),
+                    title: Text(context.tr('backupPhotos')),
+                    subtitle: Text(context.tr('backupPhotosHint')),
+                    onTap: () => guard(context, () async {
+                      final picked = await ImagePicker().pickMultipleMedia();
+                      final paths = [for (final f in picked) f.path];
+                      if (paths.isEmpty) return;
+                      await state.upload(paths);
+                      if (context.mounted) toast(context, context.tr('ok'));
+                    }),
+                  ),
+                if (!Platform.isAndroid)
+                  _page(Icons.backup_outlined, 'backup', Backups(state: state)),
+                _page(
+                  Icons.link_rounded,
+                  'links',
+                  Report(state: state, title: 'links', command: 'share.list'),
+                ),
+                if (!Platform.isAndroid)
+                  ListTile(
+                    leading: const Icon(Icons.output_rounded),
+                    title: Text(context.tr('export')),
+                    onTap: () => guard(context, () async {
+                      // ignore: deprecated_member_use
+                      final dest = await FilePicker.getDirectoryPath();
+                      if (dest != null) {
+                        await state.run('export', {'dest': dest});
+                      }
+                    }),
+                  ),
+                if (!Platform.isAndroid)
+                  ListTile(
+                    leading: const Icon(Icons.dns_outlined),
+                    title: Text(context.tr('mountWebDav')),
+                    onTap: _mountWebDav,
+                  ),
+                if (state.drive?['encrypted'] == true)
+                  ListTile(
+                    leading: const Icon(Icons.password_outlined),
+                    title: Text(context.tr('changePassword')),
+                    onTap: _rotateDriveKeys,
+                  ),
+              ]),
+            _section('secTransfers', [
+              _setting('uploadLimit', 'maxUploadKbps', number: true),
+              _setting('downloadLimit', 'maxDownloadKbps', number: true),
+              SwitchListTile(
+                title: Text(context.tr('metered')),
+                value: state.allowMetered,
+                onChanged: (v) async {
+                  setState(() => state.allowMetered = v);
+                  if (state.device) {
+                    await Device.writePreference('metered', v ? 'on' : 'off');
+                  }
+                },
+              ),
+              SwitchListTile(
+                title: Text(context.tr('skipDuplicates')),
+                value: values['skipDuplicates'] == true,
+                onChanged: (v) => guard(context, () async {
+                  await state.core.call('settings.set', {
+                    'settings': {'skipDuplicates': v},
+                  });
+                  await _load();
+                }),
+              ),
+              _setting('downloadDir', 'downloadDir'),
               ListTile(
-                leading: const Icon(Icons.photo_library_outlined),
-                title: Text(context.tr('backupPhotos')),
-                subtitle: Text(context.tr('backupPhotosHint')),
+                leading: const Icon(Icons.cleaning_services_outlined),
+                title: Text(context.tr('clearCache')),
                 onTap: () => guard(context, () async {
-                  final picked = await ImagePicker().pickMultipleMedia();
-                  final paths = [for (final f in picked) f.path];
-                  if (paths.isEmpty) return;
-                  await state.upload(paths);
+                  await state.core.call('cache.clear', {
+                    'account': state.account,
+                  });
                   if (context.mounted) toast(context, context.tr('ok'));
                 }),
               ),
-            if (!Platform.isAndroid)
-              _page(Icons.backup_outlined, 'backup', Backups(state: state)),
-            _page(
-              Icons.link,
-              'links',
-              Report(state: state, title: 'links', command: 'share.list'),
-            ),
-            if (!Platform.isAndroid)
-              ListTile(
-                leading: const Icon(Icons.output),
-                title: Text(context.tr('export')),
-                onTap: () => guard(context, () async {
-                  // ignore: deprecated_member_use
-                  final dest = await FilePicker.getDirectoryPath();
-                  if (dest != null) await state.run('export', {'dest': dest});
-                }),
-              ),
-            if (!Platform.isAndroid)
-              ListTile(
-                leading: const Icon(Icons.dns_outlined),
-                title: Text(context.tr('mountWebDav')),
-                onTap: _mountWebDav,
-              ),
-            if (state.drive?['encrypted'] == true)
-              ListTile(
-                leading: const Icon(Icons.password_outlined),
-                title: Text(context.tr('changePassword')),
-                onTap: _rotateDriveKeys,
-              ),
-            const Divider(),
-          ],
-          _setting('uploadLimit', 'maxUploadKbps', number: true),
-          _setting('downloadLimit', 'maxDownloadKbps', number: true),
-          SwitchListTile(
-            title: Text(context.tr('metered')),
-            value: state.allowMetered,
-            onChanged: (v) async {
-              setState(() => state.allowMetered = v);
-              if (state.device) {
-                await Device.writePreference('metered', v ? 'on' : 'off');
-              }
-            },
-          ),
-          SwitchListTile(
-            title: Text(context.tr('skipDuplicates')),
-            value: values['skipDuplicates'] == true,
-            onChanged: (v) => guard(context, () async {
-              await state.core.call('settings.set', {
-                'settings': {'skipDuplicates': v},
-              });
-              await _load();
-            }),
-          ),
-          _setting('downloadDir', 'downloadDir'),
-          _setting('proxy', 'proxy'),
-          _setting('shareServer', 'shareServer'),
-          if (Device.canLock)
-            SwitchListTile(
-              title: Text(context.tr('appLock')),
-              value: appLock,
-              onChanged: (v) async {
-                if (!await Device.authenticate(context.tr('appLock'))) return;
-                await Device.writePreference('app-lock', v ? 'on' : 'off');
-                if (mounted) setState(() => appLock = v);
-              },
-            ),
-          ListTile(
-            leading: const Icon(Icons.system_update_outlined),
-            title: Text(context.tr('checkUpdates')),
-            onTap: _checkUpdates,
-          ),
-          ListTile(
-            title: Text(context.tr('clearCache')),
-            onTap: () => guard(context, () async {
-              await state.core.call('cache.clear', {'account': state.account});
-              if (context.mounted) toast(context, context.tr('ok'));
-            }),
-          ),
-          const Divider(),
-          ListTile(
-            title: Text(
-              context.tr('accounts'),
-              style: Theme.of(context).textTheme.titleMedium,
-            ),
-          ),
-          for (final a in state.accounts)
-            ListTile(
-              leading: const Icon(Icons.person_outline),
-              selected: a['id'] == state.account,
-              title: Text(a['name'] as String),
-              onTap: a['signed_in'] != true
-                  ? null
-                  : () => guard(context, () async {
-                      await state.loadAccounts(a['id'] as String);
-                      if (context.mounted) Navigator.pop(context);
-                    }),
-              trailing: IconButton(
-                tooltip: context.tr('logout'),
-                icon: const Icon(Icons.logout),
-                onPressed: () => _logout(a),
-              ),
-            ),
-          ListTile(
-            leading: const Icon(Icons.person_add_alt),
-            title: Text(context.tr('addAccount')),
-            onTap: () async {
-              await Navigator.push(
-                context,
-                MaterialPageRoute<void>(
-                  builder: (_) => SignIn(state: state, adding: true),
+            ]),
+            _section('secSecurity', [
+              if (Device.canLock)
+                SwitchListTile(
+                  secondary: const Icon(Icons.fingerprint_rounded),
+                  title: Text(context.tr('appLock')),
+                  value: appLock,
+                  onChanged: (v) async {
+                    if (!await Device.authenticate(context.tr('appLock'))) {
+                      return;
+                    }
+                    await Device.writePreference('app-lock', v ? 'on' : 'off');
+                    if (mounted) setState(() => appLock = v);
+                  },
                 ),
-              );
-              if (mounted) setState(() {});
-            },
-          ),
-          const Divider(),
-          ListTile(
-            leading: const Icon(Icons.help_outline),
-            title: Text(context.tr('help')),
-            onTap: () => Navigator.push(
-              context,
-              MaterialPageRoute<void>(
-                builder: (context) => Scaffold(
-                  appBar: AppBar(title: Text(context.tr('help'))),
-                  body: ListView(
-                    padding: const EdgeInsets.all(20),
-                    children: [
-                      Text(context.tr('helpBody')),
-                      const SizedBox(height: 20),
-                      Text(context.tr('unofficial')),
-                    ],
+              _setting('proxy', 'proxy'),
+              _setting('shareServer', 'shareServer'),
+            ]),
+            _section('accounts', [
+              for (final a in state.accounts)
+                ListTile(
+                  leading: const Icon(Icons.person_outline_rounded),
+                  selected: a['id'] == state.account,
+                  title: Text(a['name'] as String),
+                  onTap: a['signed_in'] != true
+                      ? null
+                      : () => guard(context, () async {
+                          await state.loadAccounts(a['id'] as String);
+                          if (context.mounted) Navigator.pop(context);
+                        }),
+                  trailing: IconButton(
+                    tooltip: context.tr('logout'),
+                    icon: const Icon(Icons.logout_rounded),
+                    onPressed: () => _logout(a),
+                  ),
+                ),
+              ListTile(
+                leading: const Icon(Icons.person_add_alt_rounded),
+                title: Text(context.tr('addAccount')),
+                onTap: () async {
+                  await Navigator.push(
+                    context,
+                    MaterialPageRoute<void>(
+                      builder: (_) => SignIn(state: state, adding: true),
+                    ),
+                  );
+                  if (mounted) setState(() {});
+                },
+              ),
+            ]),
+            _section('secApp', [
+              ListTile(
+                leading: const Icon(Icons.system_update_outlined),
+                title: Text(context.tr('checkUpdates')),
+                trailing: Text(
+                  'v$appVersion',
+                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                    color: muted,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
+                ),
+                onTap: _checkUpdates,
+              ),
+              ListTile(
+                leading: const Icon(Icons.help_outline_rounded),
+                title: Text(context.tr('help')),
+                trailing: const Icon(Icons.chevron_right_rounded, size: 20),
+                onTap: () => Navigator.push(
+                  context,
+                  MaterialPageRoute<void>(
+                    builder: (context) => Scaffold(
+                      appBar: AppBar(title: Text(context.tr('help'))),
+                      body: ListView(
+                        padding: const EdgeInsets.all(20),
+                        children: [
+                          Text(context.tr('helpBody')),
+                          const SizedBox(height: 20),
+                          Text(context.tr('unofficial')),
+                        ],
+                      ),
+                    ),
                   ),
                 ),
               ),
+            ]),
+            const SizedBox(height: 12),
+            Column(
+              children: [
+                const CirroMark(size: 32),
+                const SizedBox(height: 8),
+                Text(
+                  'Cirro v$appVersion',
+                  style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                    color: muted,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  context.tr('unofficial'),
+                  textAlign: TextAlign.center,
+                  style: Theme.of(
+                    context,
+                  ).textTheme.bodySmall?.copyWith(color: muted),
+                ),
+              ],
             ),
-          ),
-          ListTile(
-            title: Text(
-              context.tr('unofficial'),
-              style: Theme.of(context).textTheme.bodySmall,
-            ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }

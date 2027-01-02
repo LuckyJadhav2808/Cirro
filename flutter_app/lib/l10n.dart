@@ -92,6 +92,18 @@ const strings = <String, List<String>>{
     'Los duplicados se omiten automáticamente si está activado abajo.',
     'Les doublons sont ignorés automatiquement si activé ci-dessous.',
   ],
+  'secDrive': ['Drive & Tools', 'Unidad y herramientas', 'Lecteur et outils'],
+  'secTransfers': [
+    'Transfers & Storage',
+    'Transferencias y almacenamiento',
+    'Transferts et stockage',
+  ],
+  'secSecurity': [
+    'Security & Network',
+    'Seguridad y red',
+    'Sécurité et réseau',
+  ],
+  'secApp': ['App & Updates', 'App y actualizaciones', 'App et mises à jour'],
   'skipDuplicates': [
     'Skip duplicate files on upload',
     'Omitir archivos duplicados al subir',
