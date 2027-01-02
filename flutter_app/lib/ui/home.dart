@@ -464,12 +464,18 @@ class _HomeState extends State<Home> {
       for (final tag in item['tags'] as List) '#$tag',
     ].where((s) => s.isNotEmpty).join(' · ');
     final badges = [
-      if (item['favorite'] == true) const Icon(Icons.star, size: 16),
-      if (item['offline'] == true) const Icon(Icons.offline_pin, size: 16),
+      if (item['favorite'] == true)
+        const Icon(Icons.star_rounded, size: 15, color: Color(0xFFD97706)),
+      if (item['offline'] == true)
+        Icon(
+          Icons.offline_pin_rounded,
+          size: 15,
+          color: Theme.of(context).colorScheme.primary,
+        ),
       if (item['damaged'] == true)
         Icon(
-          Icons.warning_amber,
-          size: 16,
+          Icons.warning_amber_rounded,
+          size: 15,
           color: Theme.of(context).colorScheme.error,
         ),
     ];
@@ -593,21 +599,50 @@ class _HomeState extends State<Home> {
       );
     }
     if (state.items.isEmpty) {
+      final scheme = Theme.of(context).colorScheme;
       return Panel(
         children: [
-          Icon(
-            Icons.cloud_upload_outlined,
-            size: 64,
-            color: Theme.of(context).colorScheme.outline,
+          Center(
+            child: Container(
+              width: 72,
+              height: 72,
+              decoration: BoxDecoration(
+                color: scheme.surfaceContainerLow,
+                borderRadius: BorderRadius.circular(20),
+                border: Border.all(color: scheme.outlineVariant),
+              ),
+              child: Icon(
+                Icons.cloud_upload_outlined,
+                size: 32,
+                color: scheme.primary,
+              ),
+            ),
           ),
-          const SizedBox(height: 12),
+          const SizedBox(height: 16),
           Text(
             context.tr('empty'),
             textAlign: TextAlign.center,
-            style: Theme.of(context).textTheme.titleLarge,
+            style: Theme.of(context).textTheme.titleLarge?.copyWith(
+              fontWeight: FontWeight.w600,
+              letterSpacing: -0.3,
+            ),
           ),
-          if (state.view == 'files' && !state.filtered)
-            Text(context.tr('dropHint'), textAlign: TextAlign.center),
+          if (state.view == 'files' && !state.filtered) ...[
+            const SizedBox(height: 6),
+            Text(
+              context.tr('dropHint'),
+              textAlign: TextAlign.center,
+              style: TextStyle(color: scheme.onSurfaceVariant),
+            ),
+            const SizedBox(height: 20),
+            Center(
+              child: FilledButton.icon(
+                onPressed: _upload,
+                icon: const Icon(Icons.upload_rounded, size: 18),
+                label: Text(context.tr('upload')),
+              ),
+            ),
+          ],
         ],
       );
     }

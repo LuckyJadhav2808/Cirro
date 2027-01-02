@@ -217,7 +217,6 @@ class _SignInState extends State<SignIn> {
       keyboardType: keyboard,
       onSubmitted: (_) => _submit(),
       decoration: InputDecoration(
-        border: const OutlineInputBorder(),
         labelText: context.tr(label),
       ),
     ),
@@ -233,27 +232,48 @@ class _SignInState extends State<SignIn> {
     final theme = Theme.of(context);
     final content = switch (step) {
       _Step.welcome => [
-        Icon(
-          Icons.cloud_queue_rounded,
-          size: 72,
-          color: theme.colorScheme.primary,
-        ),
+        const Center(child: CirroMark(size: 72)),
+        const SizedBox(height: 16),
         Text(
           context.tr('appName'),
           textAlign: TextAlign.center,
-          style: theme.textTheme.displaySmall,
+          style: theme.textTheme.displaySmall?.copyWith(
+            fontWeight: FontWeight.w700,
+            letterSpacing: -0.8,
+          ),
         ),
         const SizedBox(height: 24),
         for (final (icon, title) in [
           (Icons.lock_outline, 'onboard1'),
           (Icons.copy_all_outlined, 'onboard2'),
         ])
-          ListTile(
-            leading: Icon(icon),
-            title: Text(context.tr(title)),
-            subtitle: Text(context.tr('${title}b')),
+          Padding(
+            padding: const EdgeInsets.only(bottom: 10),
+            child: Card(
+              margin: EdgeInsets.zero,
+              child: ListTile(
+                leading: Container(
+                  width: 38,
+                  height: 38,
+                  decoration: BoxDecoration(
+                    color: theme.colorScheme.surfaceContainerLow,
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: Icon(
+                    icon,
+                    size: 20,
+                    color: theme.colorScheme.primary,
+                  ),
+                ),
+                title: Text(
+                  context.tr(title),
+                  style: const TextStyle(fontWeight: FontWeight.w600),
+                ),
+                subtitle: Text(context.tr('${title}b')),
+              ),
+            ),
           ),
-        const SizedBox(height: 16),
+        const SizedBox(height: 14),
         FilledButton(
           onPressed: () => _go(_Step.choose),
           child: Text(context.tr('getStarted')),
@@ -291,11 +311,15 @@ class _SignInState extends State<SignIn> {
           child: qr == null
               ? const CircularProgressIndicator()
               : Container(
-                  color: Colors.white,
-                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: Colors.white,
+                    borderRadius: BorderRadius.circular(16),
+                    border: Border.all(color: theme.colorScheme.outlineVariant),
+                  ),
+                  padding: const EdgeInsets.all(14),
                   child: QrImageView(
                     data: qr!,
-                    size: 240,
+                    size: 220,
                     semanticsLabel: 'QR',
                   ),
                 ),
@@ -331,9 +355,36 @@ class _SignInState extends State<SignIn> {
                 padding: const EdgeInsets.only(top: 16),
                 child: Semantics(
                   liveRegion: true,
-                  child: Text(
-                    error!,
-                    style: TextStyle(color: theme.colorScheme.error),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 10,
+                    ),
+                    decoration: BoxDecoration(
+                      color: theme.colorScheme.errorContainer.withValues(
+                        alpha: 0.45,
+                      ),
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(
+                        color: theme.colorScheme.error.withValues(alpha: 0.35),
+                      ),
+                    ),
+                    child: Row(
+                      children: [
+                        Icon(
+                          Icons.error_outline,
+                          size: 18,
+                          color: theme.colorScheme.error,
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            error!,
+                            style: TextStyle(color: theme.colorScheme.error),
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
                 ),
               ),

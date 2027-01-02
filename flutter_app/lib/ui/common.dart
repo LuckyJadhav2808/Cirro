@@ -214,6 +214,72 @@ class Panel extends StatelessWidget {
   );
 }
 
+/// Crisp geometric Cirro brand mark matching `public/logo.svg`.
+class CirroMark extends StatelessWidget {
+  const CirroMark({super.key, this.size = 64});
+
+  final double size;
+
+  @override
+  Widget build(BuildContext context) => SizedBox(
+    width: size,
+    height: size,
+    child: CustomPaint(painter: _CirroMarkPainter()),
+  );
+}
+
+class _CirroMarkPainter extends CustomPainter {
+  @override
+  void paint(Canvas canvas, Size size) {
+    final s = size.width / 64.0;
+    final bgRect = RRect.fromRectAndRadius(
+      Rect.fromLTWH(2 * s, 2 * s, 60 * s, 60 * s),
+      Radius.circular(15 * s),
+    );
+    final bgPaint = Paint()
+      ..shader = const LinearGradient(
+        begin: Alignment.topLeft,
+        end: Alignment.bottomRight,
+        colors: [Color(0xFF1D4ED8), Color(0xFF2563EB), Color(0xFF3B82F6)],
+      ).createShader(Rect.fromLTWH(0, 0, size.width, size.height));
+    canvas.drawRRect(bgRect, bgPaint);
+
+    // Top strata capsule (ice white)
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(
+        Rect.fromLTWH(14 * s, 16 * s, 26 * s, 9 * s),
+        Radius.circular(4.5 * s),
+      ),
+      Paint()..color = const Color(0xF2EFF6FF),
+    );
+    // Middle strata capsule (crisp white)
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(
+        Rect.fromLTWH(14 * s, 28.5 * s, 36 * s, 9 * s),
+        Radius.circular(4.5 * s),
+      ),
+      Paint()..color = Colors.white,
+    );
+    // Amber vault indicator dot
+    canvas.drawCircle(
+      Offset(44 * s, 33 * s),
+      2.6 * s,
+      Paint()..color = const Color(0xFFF59E0B),
+    );
+    // Bottom strata capsule (soft sky)
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(
+        Rect.fromLTWH(21 * s, 41 * s, 29 * s, 9 * s),
+        Radius.circular(4.5 * s),
+      ),
+      Paint()..color = const Color(0xEBDBEAFE),
+    );
+  }
+
+  @override
+  bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
+}
+
 /// Injected at build time by CI (`--dart-define=APP_VERSION=...`).
 const appVersion = String.fromEnvironment('APP_VERSION', defaultValue: '1.0.0');
 
