@@ -104,19 +104,28 @@ class _ThumbTileState extends State<_ThumbTile> {
   @override
   Widget build(BuildContext context) {
     final data = bytes;
-    if (data == null) {
-      return Icon(iconFor(widget.item), size: 48);
-    }
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(10),
-      child: Image.memory(
-        data,
-        width: double.infinity,
-        height: double.infinity,
-        fit: BoxFit.cover,
-        gaplessPlayback: true,
-        errorBuilder: (_, _, _) => Icon(iconFor(widget.item), size: 44),
-      ),
+    final reduced = MediaQuery.disableAnimationsOf(context);
+    return AnimatedSwitcher(
+      duration: reduced ? Duration.zero : const Duration(milliseconds: 200),
+      switchInCurve: Curves.easeOut,
+      child: data == null
+          ? Icon(
+              iconFor(widget.item),
+              key: const ValueKey('placeholder'),
+              size: 48,
+            )
+          : ClipRRect(
+              key: ValueKey(_cacheKey),
+              borderRadius: BorderRadius.circular(10),
+              child: Image.memory(
+                data,
+                width: double.infinity,
+                height: double.infinity,
+                fit: BoxFit.cover,
+                gaplessPlayback: true,
+                errorBuilder: (_, _, _) => Icon(iconFor(widget.item), size: 44),
+              ),
+            ),
     );
   }
 }
@@ -499,12 +508,26 @@ class _HomeState extends State<Home> {
     final body = state.grid
         ? Card(
             clipBehavior: Clip.antiAlias,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(14),
+              side: BorderSide(
+                color: selected
+                    ? Theme.of(context).colorScheme.primary
+                    : Theme.of(context).colorScheme.outlineVariant,
+                width: selected ? 1.5 : 1,
+              ),
+            ),
             color: selected
-                ? Theme.of(context).colorScheme.secondaryContainer
+                ? Theme.of(
+                    context,
+                  ).colorScheme.primaryContainer.withValues(alpha: 0.25)
                 : null,
             child: InkWell(
               onTap: tap,
-              onLongPress: () => state.toggle(id),
+              onLongPress: () {
+                HapticFeedback.selectionClick();
+                state.toggle(id);
+              },
               child: Padding(
                 padding: const EdgeInsets.all(8),
                 child: Column(

@@ -344,7 +344,17 @@ class _SignInState extends State<SignIn> {
       body: SafeArea(
         child: Panel(
           children: [
-            ...content,
+            AnimatedSwitcher(
+              duration: MediaQuery.disableAnimationsOf(context)
+                  ? Duration.zero
+                  : const Duration(milliseconds: 180),
+              switchInCurve: Curves.easeOut,
+              child: Column(
+                key: ValueKey(step),
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: content,
+              ),
+            ),
             if (busy)
               const Padding(
                 padding: EdgeInsets.only(top: 16),
