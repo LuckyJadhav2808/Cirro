@@ -12,8 +12,61 @@ pub const REPO: &str = "LuckyJadhav2808/Cirro";
 const API_URL: &str = "https://api.github.com/repos/LuckyJadhav2808/Cirro/releases/latest";
 const ALLOWED_URL_PREFIX: &str = "https://github.com/LuckyJadhav2808/Cirro/releases/";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(600);
+const WRITE_BUFFER_BYTES: usize = 256 * 1024;
 const MAX_UPDATE_BYTES: u64 = 512 * 1024 * 1024;
+
+/// Lock-free progress tracker shared between `app.downloadUpdate` and `app.updateProgress`.
+#[derive(Debug, Default)]
+pub struct DownloadProgress {
+    active: std::sync::atomic::AtomicBool,
+    downloaded: std::sync::atomic::AtomicU64,
+    total: std::sync::atomic::AtomicU64,
+}
+
+impl DownloadProgress {
+    pub fn start(&self) {
+        use std::sync::atomic::Ordering;
+        self.downloaded.store(0, Ordering::Relaxed);
+        self.total.store(0, Ordering::Relaxed);
+        self.active.store(true, Ordering::Release);
+    }
+
+    pub fn set_total(&self, total: u64) {
+        self.total
+            .store(total, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    pub fn add(&self, bytes: u64) {
+        self.downloaded
+            .fetch_add(bytes, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    pub fn finish(&self) {
+        self.active
+            .store(false, std::sync::atomic::Ordering::Release);
+    }
+
+    pub fn snapshot(&self) -> (bool, u64, u64) {
+        use std::sync::atomic::Ordering;
+        (
+            self.active.load(Ordering::Acquire),
+            self.downloaded.load(Ordering::Relaxed),
+            self.total.load(Ordering::Relaxed),
+        )
+    }
+}
+
+struct ProgressGuard<'a>(Option<&'a DownloadProgress>);
+
+impl Drop for ProgressGuard<'_> {
+    fn drop(&mut self) {
+        if let Some(p) = self.0 {
+            p.finish();
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Version {
@@ -219,16 +272,31 @@ pub async fn download_update(
     expected_sha256: Option<&str>,
     dest_dir: &std::path::Path,
 ) -> Result<(std::path::PathBuf, String, bool)> {
-    use tokio::io::AsyncWriteExt;
+    download_update_with_progress(url, asset_name, expected_sha256, dest_dir, None).await
+}
+
+/// Same as [`download_update`] but updates an optional [`DownloadProgress`]
+/// tracker, buffers disk writes in 256 KiB chunks, and skips re-downloading if
+/// a file matching `expected_sha256` already exists at the destination.
+pub async fn download_update_with_progress(
+    url: &str,
+    asset_name: &str,
+    expected_sha256: Option<&str>,
+    dest_dir: &std::path::Path,
+    progress: Option<&DownloadProgress>,
+) -> Result<(std::path::PathBuf, String, bool)> {
+    use tokio::io::{AsyncWriteExt, BufWriter};
 
     if !is_allowed_release_url(url) {
         return Err(Error::Invalid("untrusted update download URL".into()));
     }
-    if let Some(exp) = expected_sha256
-        && normalize_sha256(exp).is_none()
-    {
-        return Err(Error::Invalid("invalid expected SHA-256 digest".into()));
-    }
+    let normalized_expected = match expected_sha256 {
+        Some(exp) => Some(
+            normalize_sha256(exp)
+                .ok_or_else(|| Error::Invalid("invalid expected SHA-256 digest".into()))?,
+        ),
+        None => None,
+    };
     let safe_name = crate::names::sanitize(asset_name);
     if safe_name.is_empty() || safe_name == "." || safe_name == ".." {
         return Err(Error::Invalid("invalid update asset name".into()));
@@ -237,9 +305,25 @@ pub async fn download_update(
     let final_path = dest_dir.join(&safe_name);
     let part_path = dest_dir.join(format!("{safe_name}.part"));
 
+    // Reuse an already-downloaded file if its SHA-256 matches the release digest.
+    if let Some(ref exp) = normalized_expected
+        && final_path.is_file()
+        && let Ok(existing) = sha256_file_hex(&final_path)
+        && existing == *exp
+    {
+        return Ok((final_path, existing, true));
+    }
+
+    if let Some(p) = progress {
+        p.start();
+    }
+    let _guard = ProgressGuard(progress);
+
     let outcome: Result<(String, bool)> = async {
         let client = reqwest::Client::builder()
+            .connect_timeout(CONNECT_TIMEOUT)
             .timeout(DOWNLOAD_TIMEOUT)
+            .tcp_nodelay(true)
             .https_only(true)
             .user_agent("Cirro-Updater")
             .build()
@@ -256,13 +340,17 @@ pub async fn download_update(
                 response.status()
             )));
         }
-        if let Some(len) = response.content_length()
-            && len > MAX_UPDATE_BYTES
-        {
-            return Err(Error::Invalid("update file exceeds size limit".into()));
+        if let Some(len) = response.content_length() {
+            if len > MAX_UPDATE_BYTES {
+                return Err(Error::Invalid("update file exceeds size limit".into()));
+            }
+            if let Some(p) = progress {
+                p.set_total(len);
+            }
         }
 
-        let mut file = tokio::fs::File::create(&part_path).await?;
+        let file = tokio::fs::File::create(&part_path).await?;
+        let mut writer = BufWriter::with_capacity(WRITE_BUFFER_BYTES, file);
         let mut hasher = Sha256::new();
         let mut written = 0u64;
         while let Some(chunk) = response
@@ -275,13 +363,16 @@ pub async fn download_update(
                 return Err(Error::Invalid("update file exceeds size limit".into()));
             }
             hasher.update(&chunk);
-            file.write_all(&chunk).await?;
+            writer.write_all(&chunk).await?;
+            if let Some(p) = progress {
+                p.add(chunk.len() as u64);
+            }
         }
-        file.flush().await?;
-        drop(file);
+        writer.flush().await?;
+        drop(writer);
 
         let actual = data_encoding::HEXLOWER.encode(&hasher.finalize());
-        let verified = if let Some(exp) = expected_sha256.and_then(normalize_sha256) {
+        let verified = if let Some(exp) = normalized_expected {
             if actual != exp {
                 return Err(Error::Corrupt(
                     "Update checksum mismatch; download discarded".into(),
@@ -307,12 +398,39 @@ pub async fn download_update(
     }
 }
 
-/// Build a PowerShell script that waits for `exe_name` to exit, extracts the
-/// verified `.zip` into `target_dir`, relaunches the app, and removes itself.
+fn sha256_file_hex(path: &std::path::Path) -> std::io::Result<String> {
+    use std::io::Read;
+    let mut file = std::fs::File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Ok(data_encoding::HEXLOWER.encode(&hasher.finalize()))
+}
+
+/// Build a PowerShell script that waits for `parent_pid` and `exe_name` to exit,
+/// extracts the verified `.zip` fast with `tar.exe` (falling back to `.NET ZipFile`),
+/// copies files with `robocopy.exe` (retrying locked DLLs), elevates via UAC if
+/// `target_dir` is not writable (e.g. `Program Files`), logs to `%TEMP%\cirro-update.log`,
+/// relaunches the app, and removes itself.
 pub fn windows_update_script(
     zip_path: &std::path::Path,
     target_dir: &std::path::Path,
     exe_name: &str,
+) -> String {
+    windows_update_script_for_pid(zip_path, target_dir, exe_name, None)
+}
+
+pub fn windows_update_script_for_pid(
+    zip_path: &std::path::Path,
+    target_dir: &std::path::Path,
+    exe_name: &str,
+    parent_pid: Option<u32>,
 ) -> String {
     let esc = |s: &str| s.replace('\'', "''");
     let zip = esc(&zip_path.to_string_lossy());
@@ -320,37 +438,85 @@ pub fn windows_update_script(
     let exe = esc(exe_name);
     let stem = exe_name.strip_suffix(".exe").unwrap_or(exe_name);
     let proc_name = esc(stem);
+    let pid_wait = match parent_pid {
+        Some(pid) => format!(
+            "try {{ Wait-Process -Id {pid} -Timeout 30 -ErrorAction SilentlyContinue }} catch {{}}\n"
+        ),
+        None => String::new(),
+    };
     format!(
         r#"$ErrorActionPreference = 'Stop'
 $zip = '{zip}'
 $dest = '{dest}'
 $exe = Join-Path $dest '{exe}'
-for ($i = 0; $i -lt 30; $i++) {{
+$log = Join-Path $env:TEMP 'cirro-update.log'
+function Log([string]$m) {{
+    try {{ Add-Content -LiteralPath $log -Value ("[" + (Get-Date -Format 's') + "] " + $m) -Encoding UTF8 }} catch {{}}
+}}
+Log "Starting update: zip=$zip dest=$dest exe=$exe"
+{pid_wait}for ($i = 0; $i -lt 30; $i++) {{
     if (-not (Get-Process -Name '{proc_name}' -ErrorAction SilentlyContinue)) {{ break }}
     Start-Sleep -Milliseconds 500
 }}
-$tmp = Join-Path $env:TEMP ('cirro-update-' + [guid]::NewGuid().ToString('N'))
+# If install folder requires admin rights (e.g. Program Files), re-launch elevated.
 try {{
-    Expand-Archive -LiteralPath $zip -DestinationPath $tmp -Force
+    $probe = Join-Path $dest ('.cirro-write-test-' + [guid]::NewGuid().ToString('N'))
+    [System.IO.File]::WriteAllText($probe, '')
+    Remove-Item -LiteralPath $probe -Force -ErrorAction SilentlyContinue
+}} catch {{
+    $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+    if (-not $isAdmin) {{
+        Log "Target directory not writable; requesting elevation"
+        Start-Process -FilePath 'powershell.exe' -Verb RunAs -ArgumentList @('-NoProfile','-ExecutionPolicy','Bypass','-WindowStyle','Hidden','-File',$MyInvocation.MyCommand.Path)
+        exit 0
+    }}
+    Log ("Write probe failed even as admin: " + $_.Exception.Message)
+}}
+$tmp = Join-Path $env:TEMP ('cirro-update-' + [guid]::NewGuid().ToString('N'))
+$ok = $false
+try {{
+    New-Item -ItemType Directory -Path $tmp -Force | Out-Null
+    $extracted = $false
+    if (Get-Command tar.exe -ErrorAction SilentlyContinue) {{
+        & tar.exe -xf $zip -C $tmp
+        if ($LASTEXITCODE -eq 0) {{ $extracted = $true }}
+        else {{ Log "tar.exe exited $LASTEXITCODE; falling back to ZipFile" }}
+    }}
+    if (-not $extracted) {{
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        [System.IO.Compression.ZipFile]::ExtractToDirectory($zip, $tmp)
+    }}
     $src = $tmp
     if (-not (Test-Path (Join-Path $tmp '{exe}'))) {{
         $found = Get-ChildItem -LiteralPath $tmp -Recurse -Filter '{exe}' | Select-Object -First 1
         if ($found) {{ $src = $found.DirectoryName }}
     }}
-    Copy-Item -Path (Join-Path $src '*') -Destination $dest -Recurse -Force
+    Log "Copying from $src to $dest"
+    if (Get-Command robocopy.exe -ErrorAction SilentlyContinue) {{
+        & robocopy.exe $src $dest /E /IS /IT /R:10 /W:1 /NFL /NDL /NJH /NJS /NP | Out-Null
+        if ($LASTEXITCODE -ge 8) {{ throw "robocopy failed with exit code $LASTEXITCODE" }}
+    }} else {{
+        Copy-Item -Path (Join-Path $src '*') -Destination $dest -Recurse -Force
+    }}
+    $ok = $true
+    Log "Update applied successfully"
+}} catch {{
+    Log ("Update failed: " + $_.Exception.Message)
+}} finally {{
+    Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
     if (Test-Path $exe) {{
         Start-Process -FilePath $exe -WorkingDirectory $dest
     }}
-}} finally {{
-    Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
-    Remove-Item -LiteralPath $MyInvocation.MyCommand.Path -Force -ErrorAction SilentlyContinue
+    if ($ok) {{
+        Remove-Item -LiteralPath $MyInvocation.MyCommand.Path -Force -ErrorAction SilentlyContinue
+    }}
 }}
 "#
     )
 }
 
 /// Launch a detached PowerShell updater on Windows so the running `.exe` can exit
-/// and be replaced safely in its current directory (C:, D:, Desktop, etc.).
+/// and be replaced safely in its current directory (C:, D:, Desktop, Program Files, etc.).
 pub fn spawn_windows_update(
     zip_path: &std::path::Path,
     target_dir: &std::path::Path,
@@ -364,11 +530,15 @@ pub fn spawn_windows_update(
     }
     #[cfg(windows)]
     {
-        let script = windows_update_script(zip_path, target_dir, exe_name);
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let script =
+            windows_update_script_for_pid(zip_path, target_dir, exe_name, Some(std::process::id()));
         let script_path =
             std::env::temp_dir().join(format!("cirro-apply-{}.ps1", crate::crypto::random_id()));
         std::fs::write(&script_path, script)?;
         std::process::Command::new("powershell.exe")
+            .creation_flags(CREATE_NO_WINDOW)
             .args([
                 "-NoProfile",
                 "-ExecutionPolicy",
@@ -592,9 +762,26 @@ mod tests {
         );
         assert!(script.contains("C:\\Users\\o''brien\\Downloads\\cirro.zip"));
         assert!(script.contains("D:\\My Apps\\Cirro"));
-        assert!(script.contains("Expand-Archive -LiteralPath $zip"));
+        assert!(script.contains("tar.exe -xf $zip -C $tmp"));
+        assert!(script.contains("ZipFile]::ExtractToDirectory"));
+        assert!(script.contains("robocopy.exe $src $dest"));
+        assert!(script.contains("-Verb RunAs"));
+        assert!(script.contains("cirro-update.log"));
+        assert!(!script.contains("Expand-Archive"));
         assert!(script.contains("Get-ChildItem -LiteralPath $tmp -Recurse -Filter 'cirro.exe'"));
         assert!(script.contains("Get-Process -Name 'cirro'"));
         assert!(script.contains("Start-Process -FilePath $exe"));
+    }
+
+    #[test]
+    fn download_progress_tracks_and_resets() {
+        let p = DownloadProgress::default();
+        assert_eq!(p.snapshot(), (false, 0, 0));
+        p.start();
+        p.set_total(100);
+        p.add(40);
+        assert_eq!(p.snapshot(), (true, 40, 100));
+        p.finish();
+        assert_eq!(p.snapshot(), (false, 40, 100));
     }
 }

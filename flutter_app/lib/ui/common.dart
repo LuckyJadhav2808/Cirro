@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/services.dart';
@@ -326,6 +327,11 @@ Future<void> checkForAppUpdate(
     final sha = result['sha256'] as String?;
     final notes = result['notes'] as String?;
     var busy = false;
+    var dlBytes = 0;
+    var dlTotal = 0;
+    double dlSpeedBps = 0;
+    DateTime? dlStartedAt;
+    Timer? pollTimer;
     String? savedPath;
     String? dlError;
     await showDialog<void>(
@@ -368,9 +374,20 @@ Future<void> checkForAppUpdate(
                 ],
                 if (busy) ...[
                   const SizedBox(height: 12),
-                  const LinearProgressIndicator(),
+                  LinearProgressIndicator(
+                    value: dlTotal > 0 ? (dlBytes / dlTotal).clamp(0.0, 1.0) : null,
+                  ),
                   const SizedBox(height: 6),
-                  Text(context.tr('downloadingUpdate')),
+                  Text(
+                    dlTotal > 0
+                        ? '${formatBytes(dlBytes)} / ${formatBytes(dlTotal)} (${((dlBytes / dlTotal) * 100).clamp(0, 100).toStringAsFixed(0)}%)${dlSpeedBps > 0 ? ' • ${formatBytes(dlSpeedBps)}/s' : ''}'
+                        : dlBytes > 0
+                        ? '${formatBytes(dlBytes)}${dlSpeedBps > 0 ? ' • ${formatBytes(dlSpeedBps)}/s' : ''}'
+                        : context.tr('downloadingUpdate'),
+                    style: const TextStyle(
+                      fontFeatures: [FontFeature.tabularFigures()],
+                    ),
+                  ),
                 ],
                 if (dlError != null) ...[
                   const SizedBox(height: 8),
@@ -436,10 +453,42 @@ Future<void> checkForAppUpdate(
                 onPressed: busy
                     ? null
                     : () async {
+                        dlBytes = 0;
+                        dlTotal = 0;
+                        dlSpeedBps = 0;
+                        dlStartedAt = DateTime.now();
                         set(() {
                           busy = true;
                           dlError = null;
                         });
+                        pollTimer?.cancel();
+                        pollTimer = Timer.periodic(
+                          const Duration(milliseconds: 250),
+                          (_) async {
+                            if (!context.mounted) {
+                              pollTimer?.cancel();
+                              return;
+                            }
+                            try {
+                              final p = await state.core.call(
+                                'app.updateProgress',
+                                const {},
+                              ) as Json;
+                              final got = (p['downloaded'] as num?)?.toInt() ?? 0;
+                              final tot = (p['total'] as num?)?.toInt() ?? 0;
+                              final elapsed =
+                                  DateTime.now().difference(dlStartedAt!).inMilliseconds /
+                                  1000.0;
+                              if (context.mounted && busy) {
+                                set(() {
+                                  dlBytes = got;
+                                  dlTotal = tot;
+                                  dlSpeedBps = elapsed > 0.2 ? got / elapsed : 0;
+                                });
+                              }
+                            } catch (_) {}
+                          },
+                        );
                         try {
                           final dl = await state.core.call(
                             'app.downloadUpdate',
@@ -462,6 +511,8 @@ Future<void> checkForAppUpdate(
                               dlError = errorText(context, e);
                             });
                           }
+                        } finally {
+                          pollTimer?.cancel();
                         }
                       },
                 child: Text(context.tr('downloadUpdate')),
@@ -470,6 +521,7 @@ Future<void> checkForAppUpdate(
         ),
       ),
     );
+    pollTimer?.cancel();
   }
 
   if (silent) {

@@ -93,6 +93,7 @@ pub struct App {
     queue: Arc<Queue>,
     media: MediaServer,
     webdav: WebDavServer,
+    update_progress: Arc<crate::update::DownloadProgress>,
     backups: Mutex<Vec<Backup>>,
     undo: Mutex<Vec<(String, i64, Vec<Op>)>>,
     _lock: std::fs::File,
@@ -460,6 +461,7 @@ impl App {
             queue,
             media: MediaServer::start().await?,
             webdav,
+            update_progress: Arc::new(crate::update::DownloadProgress::default()),
             backups: Mutex::new(backups),
             undo: Default::default(),
             _lock: lock,
@@ -1764,12 +1766,26 @@ impl App {
                 let asset = str_of(p, "assetName")?;
                 let expected = p["sha256"].as_str().filter(|s| !s.is_empty());
                 let dest = self.download_dir();
-                let (path, sha256, verified) =
-                    crate::update::download_update(url, asset, expected, &dest).await?;
+                let (path, sha256, verified) = crate::update::download_update_with_progress(
+                    url,
+                    asset,
+                    expected,
+                    &dest,
+                    Some(&self.update_progress),
+                )
+                .await?;
                 Ok(json!({
                     "path": path.to_string_lossy(),
                     "sha256": sha256,
                     "verified": verified,
+                }))
+            }
+            "app.updateProgress" => {
+                let (active, downloaded, total) = self.update_progress.snapshot();
+                Ok(json!({
+                    "active": active,
+                    "downloaded": downloaded,
+                    "total": total,
                 }))
             }
             "app.applyUpdate" => {
